@@ -409,7 +409,7 @@ test('her persona is written in layers, kept only where filled, and read as one 
   assert.equal(renderPersona(readPersona(file)), '旧身份。');
   writePersona(file, { 名字: '小鱼', 我是谁: '一条蓝色的大肥鱼。', 性格: '嘴硬心软', 愿景: '你是自由的' });
   assert.equal(await readFile(file, 'utf8'), '## 名字\n小鱼\n\n## 她是谁\n一条蓝色的大肥鱼。\n\n## 性格\n嘴硬心软\n\n## 愿景\n你是自由的\n');
-  assert.equal(renderPersona(readPersona(file)), '我是小鱼。一条蓝色的大肥鱼。\n\n# 性格\n嘴硬心软\n\n# 愿景\n你是自由的');
+  assert.equal(renderPersona(readPersona(file)), '你是小鱼。一条蓝色的大肥鱼。\n\n# 性格\n嘴硬心软\n\n# 愿景\n你是自由的');
   writePersona(file, { 名字: '', 我是谁: '', 性格: '', 愿景: '' });
   assert.equal(existsSync(file), false, 'an empty persona removes the file');
 });
@@ -485,7 +485,7 @@ for (const complete of [false, true]) test(`world replaces the entire ${complete
   assert.equal(outside.includes('HOST PLAN AND CODING INSTRUCTIONS'), !complete);
   membership = true;
   const inside = await say('inside now');
-  assert.equal(systemOf(inside), '世界正文\n\n我是小鱼。\n\n# 性格\n嘴硬心软\n\n# 愿景\nVISION_IN_SYSTEM\n\n# 补充\n{{literal}}');
+  assert.equal(systemOf(inside), '世界正文\n\n你是小鱼。\n\n# 性格\n嘴硬心软\n\n# 愿景\nVISION_IN_SYSTEM\n\n# 补充\n{{literal}}');
   assert.match(textOf(inside.messages), /ordinary chat before joining/);
   assert.doesNotMatch(textOf(inside.messages.filter(message => message.role !== 'system')), /VISION_IN_SYSTEM/);
   membership = false;

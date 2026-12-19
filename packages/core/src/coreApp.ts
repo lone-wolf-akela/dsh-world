@@ -589,7 +589,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
             identity() {
               const persona = readPersona(personaFile);
               const { companion, partner } = names();
-              return [`我是${companion}，我的伴侣是${partner}。`, persona.我是谁, persona.性格, persona.愿景].join('\n').slice(0, 2048);
+              return [`你是${companion}，你的伴侣是${partner}。`, persona.我是谁, persona.性格, persona.愿景].join('\n').slice(0, 2048);
             },
             spent: runtime.cfcReflectionSpent,
             excerpt: privateMemoryReader(store.memory, homeId, id => archiveSession(id) && store.channelType(id) !== 'group', partnerAccounts, { diaryDir: options.diaryDir, wikiDir }),

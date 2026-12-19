@@ -62,7 +62,7 @@ function worldConsole(react, worldId, createExtension) {
     ]
     /** 和宿主半侧 renderPersona 一样拼：她读到的就是这段。 */
     function renderPersona(p) {
-      var opening = (p['名字'] ? '我是' + p['名字'] + '。' : '') + (p['我是谁'] || '')
+      var opening = (p['名字'] ? '你是' + p['名字'] + '。' : '') + (p['我是谁'] || '')
       var parts = [opening]
       ;['性格', '说话方式', '愿景'].forEach(function (k) { if (p[k]) parts.push('# ' + k + '\n' + p[k]) })
       if (p['补充']) parts.push(/^#\s/.test(p['补充']) ? p['补充'] : '# 补充\n' + p['补充'])

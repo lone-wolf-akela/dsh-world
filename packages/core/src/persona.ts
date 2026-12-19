@@ -46,9 +46,9 @@ export function writePersona(file: string, persona: Partial<Persona>): void {
   const kept = PERSONA_LAYERS.flatMap(layer => { const text = persona[layer]?.trim(); return text ? [`## ${storedLayer(layer)}\n${text}`] : []; });
   if (kept.length) durableWrite(file, `${kept.join('\n\n')}\n`); else rmSync(file, { force: true });
 }
-/** The persona in her own voice; empty when nothing is written. */
+/** The persona in second-person voice; empty when nothing is written. */
 export function renderPersona(persona: Persona): string {
-  const opening = [persona.名字 ? `我是${persona.名字}。` : '', persona.我是谁].filter(Boolean).join('');
+  const opening = [persona.名字 ? `你是${persona.名字}。` : '', persona.我是谁].filter(Boolean).join('');
   const layers = (['性格', '说话方式', '愿景'] as const).flatMap(layer => persona[layer] ? [`# ${layer}\n${persona[layer]}`] : []);
   const supplement = persona.补充 ? (/^#\s/.test(persona.补充) ? persona.补充 : `# 补充\n${persona.补充}`) : '';
   return [opening, ...layers, supplement].filter(Boolean).join('\n\n');
