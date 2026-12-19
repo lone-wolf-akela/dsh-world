@@ -14,6 +14,7 @@ const FLASH: Price = { hit: [0.02, 0.04], miss: [1, 2], out: [4, 8] };
 const PRO: Price = { hit: [0.15, 0.3], miss: [4.5, 9], out: [13.5, 27] };
 const GEMINI_4_HELIUM: Price = flatUsd(0.075, 1.5, 7.5, 1.25);
 const GEMINI_4_NEON: Price = flatUsd(0.15, 3.0, 15.0, 1.25);
+const GEMINI_3_5_FLASH_LITE: Price = flatUsd(0.03, 0.3, 2.5);
 const GEMINI_4_CACHE_WRITE_BILLING_AT = Date.parse('2027-01-12T00:00:00Z');
 /** Matched as substrings of the model id; anything else is priced as Flash. */
 const PRICES: [string, Price][] = [
@@ -23,6 +24,7 @@ const PRICES: [string, Price][] = [
   ['gemini-4-helium', GEMINI_4_HELIUM],
   ['gemini-4-hydrogen', GEMINI_4_HELIUM],
   ['gemini-4-neon', GEMINI_4_NEON],
+  ['gemini-3.5-flash-lite', GEMINI_3_5_FLASH_LITE],
 ];
 /** Beijing weekday hours priced as peak; weekends and the statutory holidays below are off-peak all day. */
 const PEAK_HOURS: [number, number][] = [[9, 12], [14, 18]];

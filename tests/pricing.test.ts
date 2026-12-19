@@ -30,4 +30,5 @@ test('gemini-4-helium uses flat USD->CNY rates regardless of Beijing peak hours 
   assert.ok(Math.abs(stepCost(usage, 'gemini-4-helium', pre2027Off) - expectedPre) < 1e-9);
   assert.ok(Math.abs(stepCost(usage, 'gemini-4-helium', post2027) - expectedPost) < 1e-9);
   assert.ok(Math.abs(stepCost({ inputTokens: 500_000, cacheWriteTokens: 500_000, outputTokens: 0 }, 'gemini-4-helium', post2027) - 12.234375) < 1e-9);
+  assert.ok(Math.abs(stepCost(usage, 'gemini-3.5-flash-lite', post2027) - (0.03 + 0.3 + 2.5) * 7.25) < 1e-9);
 });
