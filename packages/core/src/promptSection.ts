@@ -77,8 +77,8 @@ export function createPromptSections(config: WorldConfig, world: WorldPromptSour
     if (!entry.sources || entry.reload) { entry.sources = readSources(); entry.reload = false; }
     const { persona, names, template, self } = entry.sources;
     const body = renderWorldPrompt({ ...world.prompt, names }, template, self, world.isHome(agent.id));
-    // Her self-description leads, followed by the world prompt and the base persona.
-    return [self?.text, body, persona, world.extraPrompt?.(agent)].filter(Boolean).join('\n\n');
+    // The base persona leads, followed by her lived self-description and the world prompt.
+    return [persona, self?.text, body, world.extraPrompt?.(agent)].filter(Boolean).join('\n\n');
   }
 
   function sync(agent: Agent, entry: Entry): void {
