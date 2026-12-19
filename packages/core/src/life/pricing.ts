@@ -4,11 +4,26 @@
 import type { TokenUsage } from '@deepseek-ai/dsh-llm';
 
 /** CNY per million tokens: [off-peak, peak] for cache hits, cache misses and output. */
-interface Price { hit: [number, number]; miss: [number, number]; out: [number, number] }
+interface Price { hit: [number, number]; miss: [number, number]; out: [number, number]; cacheWriteMultiplier?: number }
+const USD_TO_CNY = 7.25;
+const flatUsd = (hit: number, miss: number, out: number, cacheWriteMultiplier = 1): Price => {
+  const h = hit * USD_TO_CNY, m = miss * USD_TO_CNY, o = out * USD_TO_CNY;
+  return { hit: [h, h], miss: [m, m], out: [o, o], cacheWriteMultiplier };
+};
 const FLASH: Price = { hit: [0.02, 0.04], miss: [1, 2], out: [4, 8] };
 const PRO: Price = { hit: [0.15, 0.3], miss: [4.5, 9], out: [13.5, 27] };
+const GEMINI_4_HELIUM: Price = flatUsd(0.075, 1.5, 7.5, 1.25);
+const GEMINI_4_NEON: Price = flatUsd(0.15, 3.0, 15.0, 1.25);
+const GEMINI_4_CACHE_WRITE_BILLING_AT = Date.parse('2027-01-12T00:00:00Z');
 /** Matched as substrings of the model id; anything else is priced as Flash. */
-const PRICES: [string, Price][] = [['deepseek-v4-pro', PRO], ['deepseek-flash', FLASH], ['deepseek-v4-flash', FLASH]];
+const PRICES: [string, Price][] = [
+  ['deepseek-v4-pro', PRO],
+  ['deepseek-flash', FLASH],
+  ['deepseek-v4-flash', FLASH],
+  ['gemini-4-helium', GEMINI_4_HELIUM],
+  ['gemini-4-hydrogen', GEMINI_4_HELIUM],
+  ['gemini-4-neon', GEMINI_4_NEON],
+];
 /** Beijing weekday hours priced as peak; weekends and the statutory holidays below are off-peak all day. */
 const PEAK_HOURS: [number, number][] = [[9, 12], [14, 18]];
 /** Days off by the State Council's 2026 schedule; the working weekends are off-peak as weekends anyway. Add each new year's. */
@@ -29,9 +44,16 @@ export function isPeak(at: Date): boolean {
   const hour = beijing.getUTCHours();
   return PEAK_HOURS.some(([from, to]) => hour >= from && hour < to);
 }
-/** What one model step cost in CNY. DeepSeek reports cache hits apart from the other input; reasoning is part of the output. */
+/** What one model step cost in CNY. Cache hits and cache writes are reported apart from uncached input; reasoning is part of the output. */
 export function stepCost(usage: TokenUsage, model: string, at: Date): number {
-  const price = PRICES.find(([id]) => model.toLowerCase().includes(id))?.[1] ?? FLASH;
+  const lower = model.toLowerCase();
+  const price = PRICES.find(([id]) => lower.includes(id))?.[1] ?? FLASH;
   const peak = isPeak(at) ? 1 : 0;
-  return ((usage.cacheReadTokens ?? 0) * price.hit[peak] + usage.inputTokens * price.miss[peak] + usage.outputTokens * price.out[peak]) / 1e6;
+  const cacheWrite = usage.cacheWriteTokens ?? 0;
+  const writeRate = price.miss[peak] * (price.cacheWriteMultiplier ?? 1);
+  // From 2027-01-12, Gemini 4 implicit cache writes bill at 1.25x when not already broken out in cacheWriteTokens.
+  const missRate = lower.includes('gemini-4-') && cacheWrite === 0 && at.getTime() >= GEMINI_4_CACHE_WRITE_BILLING_AT
+    ? writeRate
+    : price.miss[peak];
+  return ((usage.cacheReadTokens ?? 0) * price.hit[peak] + cacheWrite * writeRate + usage.inputTokens * missRate + usage.outputTokens * price.out[peak]) / 1e6;
 }

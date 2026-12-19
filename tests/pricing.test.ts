@@ -19,3 +19,15 @@ test('a step costs its cache hits, other input and output at the model\'s price;
   assert.equal(stepCost(usage, 'some-other-model', offPeak), 0.02 + 1 + 4);
   assert.equal(stepCost({ inputTokens: 0, outputTokens: 0 }, 'deepseek-flash', peak), 0);
 });
+test('gemini-4-helium uses flat USD->CNY rates regardless of Beijing peak hours and accounts for 2027-01-12 cache write billing', () => {
+  const usage = { inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000 };
+  const pre2027Peak = new Date('2026-12-21T02:00:00Z');
+  const pre2027Off = new Date('2026-12-20T02:00:00Z');
+  const post2027 = new Date('2027-01-15T02:00:00Z');
+  const expectedPre = 65.79375;
+  const expectedPost = 68.5125;
+  assert.ok(Math.abs(stepCost(usage, 'gemini-4-helium', pre2027Peak) - expectedPre) < 1e-9);
+  assert.ok(Math.abs(stepCost(usage, 'gemini-4-helium', pre2027Off) - expectedPre) < 1e-9);
+  assert.ok(Math.abs(stepCost(usage, 'gemini-4-helium', post2027) - expectedPost) < 1e-9);
+  assert.ok(Math.abs(stepCost({ inputTokens: 500_000, cacheWriteTokens: 500_000, outputTokens: 0 }, 'gemini-4-helium', post2027) - 12.234375) < 1e-9);
+});
