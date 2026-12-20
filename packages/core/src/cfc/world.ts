@@ -88,7 +88,7 @@ export interface OutputObservation extends VoiceSource {
 }
 
 type PreviewInput = Omit<OutputObservation, 'kind' | 'replyText'> & { signal?: AbortSignal };
-const PREVIEW_TIMEOUT_MS = 10_000;
+const PREVIEW_TIMEOUT_MS = 30_000;
 
 const chatObserveSchema = {
   type: 'object', additionalProperties: false, required: ['innerVoice', 'expectsReply'],
