@@ -133,6 +133,11 @@ export function createWorldCfcController(deps: {
       auditedRoutes: sw.auditedRoutes,
       ...resolved,
       observeContextTurns: cfg?.llm?.observeContextTurns,
+      sidecarRoute: cfg?.llm?.sidecarRoute?.provider && cfg?.llm?.sidecarRoute?.model
+        ? { provider: cfg.llm.sidecarRoute.provider, model: cfg.llm.sidecarRoute.model }
+        : undefined,
+      preserveProactiveTools: cfg?.llm?.preserveProactiveTools === true,
+      selfName: cfg?.selfName?.trim() || undefined,
       observeOnly: leg ? leg.observeOnly !== false : (cfg?.observeOnly === true),
       moodPrompt: leg ? leg.moodPrompt === true : (cfg?.moodPrompt !== false),
       innerVoice: leg ? leg.innerVoice === true : (cfg?.innerVoice !== false),
@@ -185,12 +190,15 @@ export function createWorldCfcController(deps: {
   const baseHost = createLockedDshPrivateHost(deps.llm, (provider, model) => {
     if (!hostActive()) return false;
     const p = effectivePolicy();
+    if (p.sidecarRoute && provider === p.sidecarRoute.provider && model === p.sidecarRoute.model) {
+      return isRouteAudited(activeRoute(p), p);
+    }
     if (p.privateRoute?.provider && p.privateRoute.model) {
       return provider === p.privateRoute.provider && model === p.privateRoute.model && isRouteAudited({ provider, model }, p);
     }
     const route = deps.homeRoute();
     return Boolean(route?.provider && route.model && provider === route.provider && model === route.model && isRouteAudited(route, p));
-  }, { finalOnly: () => effectivePolicy().finalOnly });
+  }, { finalOnly: () => effectivePolicy().finalOnly, preserveTools: () => effectivePolicy().preserveProactiveTools });
 
   const disabledReason = '配置已禁用 VA-CfC，移除 cfc.experimental 的 false 设置后即可在控制台管理';
   const availability = (): { available: boolean; reason?: string } => {
@@ -307,6 +315,7 @@ export function createWorldCfcController(deps: {
       sigWeightsDir, sigModelPath, sigPythonPath,
       p.observeOnly, p.moodPrompt, p.diagnosticLog, p.finalOnly, p.proactive, p.dream,
       p.reasoning.proactive ?? '', p.unknownAckTimeoutMs,
+      p.preserveProactiveTools, p.selfName ?? '', p.sidecarRoute?.provider ?? '', p.sidecarRoute?.model ?? '',
     ]);
     if (active && activeStarted && activeSignature === nextSignature) {
       active.setThresholds({ recall: p.recallThreshold, expression: p.expressionThreshold });
@@ -325,6 +334,7 @@ export function createWorldCfcController(deps: {
     const inlineScorer = useScorer && p.scorerType === 'llm-inline'
       ? createInlineAffectScorer({
           scale: p.calibration,
+          selfName: p.selfName,
         })
       : undefined;
     const instance = createWorldCfc({
@@ -333,6 +343,7 @@ export function createWorldCfcController(deps: {
       previewEnabled: deps.legacyConfig?.llm?.preview !== false,
       inlineScorer, observeContextTurns: p.observeContextTurns,
       proactiveReasoningPreset: p.reasoning.proactive,
+      selfName: p.selfName,
       sleepWindow, unknownAckTimeoutMs: p.unknownAckTimeoutMs,
       thresholds: { recall: p.recallThreshold, expression: p.expressionThreshold },
       alarm: deps.alarm,

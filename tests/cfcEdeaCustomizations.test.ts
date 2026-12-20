@@ -1,0 +1,263 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createUserMessage, ToolCallId, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm';
+import { SessionId } from '@deepseek-ai/dsh-session';
+import { defineTool } from '@deepseek-ai/dsh-tools';
+import { createInlineAffectScorer, previewContract } from 'dsh-world-core/internal/cfc/inlineScorer';
+import { renderMood, renderThoughts } from 'dsh-world-core/internal/cfc/mood';
+import { createLockedDshPrivateHost, streamCfcPrivateOutput, type CfcPrivateHost, type CfcRoleOutput } from 'dsh-world-core/internal/cfc/privateOutput';
+import { reflect, type ReflectionRoom } from 'dsh-world-core/internal/cfc/reflection';
+import { Faults } from 'dsh-world-core/internal/faults';
+import { createWorldCfcController } from 'dsh-world-core/internal/senses/cfc/controller';
+import { createWorldSwitch } from 'dsh-world-core/internal/worldSwitch';
+import { hostFixture, textResponse } from './hostFixture.ts';
+
+const user = (text: string) => createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] });
+async function jsonl(root: string) {
+  const base = join(root, 'sessions');
+  const files = (await readdir(base, { recursive: true })).filter(path => path.endsWith('.jsonl'));
+  return (await Promise.all(files.map(file => readFile(join(base, file), 'utf8')))).join('\n');
+}
+
+test('preserveTools keeps tools intact, rejects tool-call in memory with replayState, retries once, and leaks nothing', async t => {
+  let ranTool = 0;
+  let calls = 0;
+  const roles: CfcRoleOutput[] = [];
+  const codes: string[] = [];
+  const secretVoice = '伊蒂娅其实只是想听狼说句话';
+  const replayEnvelope = { response: { id: 'resp-1' }, blocks: [{ thoughtSignature: 'sig-tc-1' }] };
+
+  const { ctx, root } = await hostFixture(t, async function* (request: GenerateOptions) {
+    calls++;
+    if (calls === 1) {
+      assert.ok(request.tools?.some(tool => tool.name === 'check_temp'), 'tools must stay intact when preserveTools is true');
+      yield { type: 'block-start', index: 0, blockType: 'tool-call' };
+      yield { type: 'tool-call-delta', index: 0, id: ToolCallId('call-proactive-1'), name: 'check_temp', argumentsDelta: '{"room":"living"}' };
+      yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('call-proactive-1'), name: 'check_temp', arguments: '{"room":"living"}' } };
+      yield { type: 'usage', usage: { inputTokens: 100, outputTokens: 15, cacheReadTokens: 800 } };
+      yield { type: 'finish', reason: { kind: 'tool-calls' }, replayState: replayEnvelope };
+      return;
+    }
+    if (calls === 2) {
+      assert.ok(request.tools?.some(tool => tool.name === 'check_temp'), 'retry must also preserve tools');
+      const assistant = request.messages.at(-2);
+      const toolResult = request.messages.at(-1);
+      assert.equal(assistant?.role, 'assistant');
+      assert.equal(assistant?.source.kind, 'model');
+      assert.deepEqual(assistant?.source.replayState, replayEnvelope);
+      assert.equal(toolResult?.role, 'tool');
+      assert.equal(toolResult?.isError, true);
+      assert.match(toolResult?.content.map(b => b.type === 'text' ? b.text : '').join('') ?? '', /禁止调用任何工具/);
+      const payload = JSON.stringify({ reply: '狼，今晚降温了记得多穿一点。', innerVoice: secretVoice, expectsReply: false });
+      yield { type: 'block-start', index: 0, blockType: 'text' };
+      yield { type: 'text-delta', index: 0, text: payload };
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: payload } };
+      yield { type: 'usage', usage: { inputTokens: 20, outputTokens: 30, cacheReadTokens: 915 } };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+      return;
+    }
+    yield* textResponse('ok');
+  });
+
+  ctx.tools.register(defineTool({
+    name: 'check_temp',
+    description: 'read room temperature',
+    parameters: { room: { type: 'string' } },
+    output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
+    execute: async () => { ranTool++; return '22C'; },
+  }));
+
+  const host = createLockedDshPrivateHost(ctx.llm, () => true, { finalOnly: true, preserveTools: true });
+  assert.ok(host);
+  const world = new AbortController();
+  let reserved = false;
+  ctx.on('llm/stream', (request, next) => streamCfcPrivateOutput(request, next, host, () => {
+    if (reserved) return;
+    reserved = true;
+    return { signal: world.signal, current: () => true, onRole: role => { roles.push(role); } };
+  }, code => { codes.push(code); }));
+
+  const { agent } = await ctx.agents.create({ sessionId: SessionId('preserve-tools'), agentOptions: { provider: 'test', model: 'test' } });
+  agent.followup(user('主动唤醒'));
+  await agent.whenIdle();
+  await ctx.sessionPersistence.flush();
+
+  assert.equal(calls, 2);
+  assert.equal(ranTool, 0, 'tool must never execute during proactive expression');
+  assert.deepEqual(codes, []);
+  assert.equal(roles.length, 1);
+  assert.equal(roles[0]!.reply, '狼，今晚降温了记得多穿一点。');
+  assert.equal(roles[0]!.innerVoice, secretVoice);
+
+  const persisted = await jsonl(root);
+  assert.ok(persisted.includes('狼，今晚降温了记得多穿一点。'));
+  assert.ok(!persisted.includes(secretVoice), 'innerVoice must not leak to session');
+  assert.ok(!persisted.includes('禁止调用任何工具'), 'virtual tool rejection must not leak to session');
+  assert.ok(!persisted.includes('call-proactive-1'), 'intercepted tool call must not leak to session');
+});
+
+test('preserveTools fails safely without infinite loop if model calls tools again on retry', async t => {
+  let ranTool = 0;
+  let calls = 0;
+  const codes: string[] = [];
+
+  const { ctx } = await hostFixture(t, async function* () {
+    calls++;
+    yield { type: 'block-start', index: 0, blockType: 'tool-call' };
+    yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('call-' + calls), name: 'noop', arguments: '{}' } };
+    yield { type: 'finish', reason: { kind: 'tool-calls' } };
+  });
+
+  ctx.tools.register(defineTool({
+    name: 'noop',
+    description: 'noop',
+    parameters: {},
+    output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
+    execute: async () => { ranTool++; return 'ok'; },
+  }));
+
+  const host = createLockedDshPrivateHost(ctx.llm, () => true, { finalOnly: true, preserveTools: true })!;
+  const world = new AbortController();
+  ctx.on('llm/stream', (request, next) => streamCfcPrivateOutput(request, next, host, () => ({
+    signal: world.signal, current: () => true, onRole: () => assert.fail('must not commit after repeated tool calls'),
+  }), code => { codes.push(code); }));
+
+  const { agent } = await ctx.agents.create({ sessionId: SessionId('preserve-tools-cap'), agentOptions: { provider: 'test', model: 'test' } });
+  agent.followup(user('主动唤醒'));
+  await agent.whenIdle();
+
+  assert.equal(calls, 2, 'must retry at most once');
+  assert.equal(ranTool, 0);
+  assert.deepEqual(codes, ['dispatch']);
+});
+
+test('selfName relaxes reflection ^我 constraint and renders custom self-reference in mood & inline contracts', async () => {
+  const scorer = createInlineAffectScorer({ selfName: '伊蒂娅' });
+  assert.match(scorer.roleContract.instruction, /伊蒂娅/);
+  assert.match(scorer.observeContract('chat').instruction, /伊蒂娅/);
+  assert.match(previewContract(scorer, '伊蒂娅').instruction, /伊蒂娅/);
+
+  const thoughts = renderThoughts([{
+    createdAt: '2026-12-20T18:00:00+08:00',
+    summary: '伊蒂娅有点惦记狼狼今天加班顺不顺利。',
+    memoryRefs: [],
+    valence: 0.2,
+    arousal: 0.1,
+  }], () => true, '伊蒂娅');
+  assert.ok(thoughts?.includes('这些是伊蒂娅当时的感受。伊蒂娅只把它们当作背景'));
+
+  const mood = renderMood({
+    valence: 0.3, arousal: 0.1, mood_label: 'warm_content',
+    expression_urge: 0.2, reflection_urge: 0.1, followup_urge: 0.2, recall_urge: 0.1,
+    action: 'none', blocked_by: null, clue_id: null,
+  }, { now: Date.now(), moment: { kind: 'alarm' }, selfName: '伊蒂娅' });
+  assert.ok(mood.includes('【此刻心境】伊蒂娅现在温暖满足'));
+  assert.ok(mood.includes('这是伊蒂娅醒来时的感受'));
+
+  const makeHost = (payload: object): CfcPrivateHost => ({
+    protocol: 'dsh-world-cfc-private-v1',
+    supports: () => true,
+    async *dispatch(): AsyncIterable<StreamChunk> {
+      const text = JSON.stringify(payload);
+      yield { type: 'block-start', index: 0, blockType: 'text' };
+      yield { type: 'text-delta', index: 0, text };
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    },
+  });
+
+  const baseRoom = (payload: object): ReflectionRoom => ({
+    host: makeHost(payload),
+    provider: 'deepseek-official',
+    model: 'deepseek-v4-pro',
+    selfName: '伊蒂娅',
+    identity: () => '你是伊蒂娅',
+    memory: {
+      find: async () => ({ items: [], total: 0, remaining: 0, coverage: [], search: { mode: 'literal', terms: [] } } as never),
+      read: async () => ({ ref: '', content: '', truncated: false } as never),
+    },
+    excerpt: () => undefined,
+    allowed: () => true,
+    spent() {},
+  });
+
+  const point = {
+    ts: '2026-12-20T18:00:00+08:00',
+    valence: 0.2, arousal: 0.1, mood_label: 'warm_content',
+    expression_urge: 0.2, reflection_urge: 0.6, followup_urge: 0.2, recall_urge: 0.6,
+    action: 'reflection' as const, blocked_by: null, clue_id: null,
+  };
+
+  const ok = await reflect(
+    baseRoom({ innerVoice: '好想早点见到狼狼。', summary: '伊蒂娅刚才想起了狼狼说今晚会早点回来。', vLevel: 1, aLevel: 1, clueVLevel: null, shareLevel: null }),
+    point, new AbortController().signal, () => true, new Set(), undefined, scorer,
+  );
+  assert.equal(ok.summary, '伊蒂娅刚才想起了狼狼说今晚会早点回来。');
+
+  await assert.rejects(
+    reflect(
+      baseRoom({ innerVoice: '好想早点见到狼狼。', summary: '伊蒂娅', vLevel: 1, aLevel: 1, clueVLevel: null, shareLevel: null }),
+      point, new AbortController().signal, () => true, new Set(), undefined, scorer,
+    ),
+    /Invalid reflection summary/,
+  );
+
+  await assert.rejects(
+    reflect(
+      baseRoom({ innerVoice: '好想早点见到狼狼。', summary: '她正在安静等待。', vLevel: 1, aLevel: 1, clueVLevel: null, shareLevel: null }),
+      point, new AbortController().signal, () => true, new Set(), undefined, scorer,
+    ),
+    /Invalid reflection summary/,
+  );
+});
+
+test('controller wires preserveTools and gates sidecarRoute before activation', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-cfc-sidecar-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const power = createWorldSwitch(dir);
+  const faults = new Faults();
+  class FakeLlm {
+    async *adapterStream() {}
+    async *stream() {}
+    async resolveModelInfo() { return undefined; }
+  }
+  const fakeLlm = new FakeLlm();
+  const fakeInstaller = {
+    snapshot: () => ({ status: 'ready' as const, mode: 'weights-only' as const, weightsReady: true, fullReady: false, sharedDir: dir, weightsDir: dir }),
+    subscribe: () => () => {},
+    recheck: async () => ({ status: 'ready' as const, mode: 'weights-only' as const, weightsReady: true, fullReady: false, sharedDir: dir, weightsDir: dir }),
+    install: async () => ({ status: 'ready' as const, mode: 'weights-only' as const, weightsReady: true, fullReady: false, sharedDir: dir, weightsDir: dir }),
+    cancel: () => ({ status: 'ready' as const, mode: 'weights-only' as const, weightsReady: true, fullReady: false, sharedDir: dir, weightsDir: dir }),
+    uninstall: async () => ({ status: 'missing' as const, mode: 'weights-only' as const, weightsReady: false, fullReady: false, sharedDir: dir }),
+    dispose: () => {},
+  };
+
+  const ctrl = createWorldCfcController({
+    worldId: 'edea-test',
+    worldDir: dir,
+    timeZone: 'Asia/Shanghai',
+    hasLifeStore: true,
+    legacyConfig: {
+      llm: {
+        sidecarRoute: { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
+        preserveProactiveTools: true,
+      },
+      scorer: { type: 'llm-inline' },
+    },
+    llm: fakeLlm,
+    power,
+    installer: fakeInstaller as never,
+    faults,
+    homeRoute: () => ({ provider: 'google', model: 'gemini-4-helium' }),
+    alarm: () => ({ running: false }),
+  });
+  t.after(() => ctrl.dispose());
+  assert.equal(ctrl.host?.preserveTools, true);
+  assert.equal(ctrl.host?.supports('google', 'gemini-4-helium'), false);
+  assert.equal(ctrl.host?.supports('deepseek-official', 'deepseek-v4-pro'), false);
+  assert.equal(ctrl.host?.supports('other', 'rogue-model'), false);
+});

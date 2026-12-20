@@ -147,7 +147,7 @@ const NUMERIC_ANCHOR_GUIDE = [
 ].join('\n');
 
 /** Fixed 5-field proactive inline contract: reply -> innerVoice -> expectsReply -> vLevel -> aLevel. */
-export function buildInlineRoleContract(scale: InlineScoringScale = 'levels', cal: AffectCalibration = DEFAULT_V4_CALIBRATION) {
+export function buildInlineRoleContract(scale: InlineScoringScale = 'levels', cal: AffectCalibration = DEFAULT_V4_CALIBRATION, selfName?: string) {
   const vaFields = scale === 'numeric'
     ? {
         pulseV: { type: 'number', minimum: -1, maximum: 1 },
@@ -169,14 +169,16 @@ export function buildInlineRoleContract(scale: InlineScoringScale = 'levels', ca
       ...vaFields,
     },
   } as const;
+  const self = selfName?.trim() || '我';
+  const voiceStyle = self === '我' ? '用第一人称写' : `用人设自称（如“${self}”）写`;
   const instruction = [
     '【系统输出格式要求（覆盖上文的自然对话与工具形式）】',
-    '我把想说的话、此刻的感受与情绪变化写在同一个合法 JSON 对象里，以 `{` 开头、以 `}` 结尾，使用标准 ASCII 英文双引号。',
-    '我不在 JSON 外写正文、问候、解释或 Markdown 代码块，也不调用或模拟任何工具。',
+    `${self}把想说的话、此刻的感受与情绪变化写在同一个合法 JSON 对象里，以 \`{\` 开头、以 \`}\` 结尾，使用标准 ASCII 英文双引号。`,
+    `${self}不在 JSON 外写正文、问候、解释或 Markdown 代码块，也不调用或模拟任何工具。`,
     `请严格按顺序输出以下五个字段：reply、innerVoice、expectsReply、${vaNames[0]}、${vaNames[1]}。`,
-    '我把对方能看到的正文写进 reply。如果我选择沉默，reply 填 null，expectsReply 填 false，情绪档位填 0。',
-    'innerVoice 是我此刻的简短感受和缘由，用第一人称写，最多 64 个字。我不把独白或最近的念头原文照抄进 reply。',
-    '我不写推理过程、行动计划、工具指令、评分或对方的隐私原文，也不重复旧独白。',
+    `${self}把对方能看到的正文写进 reply。如果${self}选择沉默，reply 填 null，expectsReply 填 false，情绪档位填 0。`,
+    `innerVoice 是${self}此刻的简短感受和缘由，${voiceStyle}，最多 64 个字。${self}不把独白或最近的念头原文照抄进 reply。`,
+    `${self}不写推理过程、行动计划、工具指令、评分或对方的隐私原文，也不重复旧独白。`,
     replyExpectationInstruction,
     scale === 'numeric' ? NUMERIC_ANCHOR_GUIDE : LEVEL_ANCHOR_GUIDE,
   ].join('\n');
@@ -217,6 +219,7 @@ export function buildInlineRoleContract(scale: InlineScoringScale = 'levels', ca
 export function buildInlineObserveContract(
   kind: 'chat' | 'alarm',
   scale: InlineScoringScale = 'levels',
+  selfName?: string,
 ) {
   const vaFields = scale === 'numeric'
     ? {
@@ -241,11 +244,13 @@ export function buildInlineObserveContract(
       ...vaFields,
     },
   } as const;
+  const self = selfName?.trim() || '我';
+  const voiceStyle = self === '我' ? '第一人称' : `人设自称（如“${self}”）`;
   const instruction = [
     kind === 'chat'
-      ? '我刚结束一轮对话，现在只用 JSON 记录此刻真实感受与本轮情绪增量，不向对方说话。'
-      : '我刚结束一轮自己定下的闹钟或日程，现在只用 JSON 记录此刻真实感受与本轮情绪增量，不向对方说话。',
-    'innerVoice 是我此刻第一人称的简短感受和缘由，最多 64 字，不写推理过程、计划或工具指令。',
+      ? `${self}刚结束一轮对话，现在只用 JSON 记录此刻真实感受与本轮情绪增量，不向对方说话。`
+      : `${self}刚结束一轮自己定下的闹钟或日程，现在只用 JSON 记录此刻真实感受与本轮情绪增量，不向对方说话。`,
+    `innerVoice 是${self}此刻${voiceStyle}的简短感受和缘由，最多 64 字，不写推理过程、计划或工具指令。`,
     ...(kind === 'chat'
       ? [replyExpectationInstruction]
       : []),
@@ -358,10 +363,12 @@ export interface InlineAffectScorer extends AffectScorerBackend {
 export function createInlineAffectScorer(options: {
   scale?: InlineScoringScale;
   calibration?: Partial<AffectCalibration>;
+  selfName?: string;
 } = {}): InlineAffectScorer {
   const scale: InlineScoringScale = options.scale === 'numeric' ? 'numeric' : 'levels';
   const cal = resolveCalibration(options.calibration);
-  const roleContract = buildInlineRoleContract(scale, cal);
+  const selfName = options.selfName?.trim() || undefined;
+  const roleContract = buildInlineRoleContract(scale, cal, selfName);
   const capabilities: Readonly<BackendCapabilities> = Object.freeze({
     receivesInnerVoice: true,
     receivesConversation: true,
@@ -377,7 +384,7 @@ export function createInlineAffectScorer(options: {
     scale,
     calibration: Object.freeze({ ...cal }),
     roleContract,
-    observeContract: kind => buildInlineObserveContract(kind, scale),
+    observeContract: kind => buildInlineObserveContract(kind, scale, selfName),
     reflectionContract: () => buildInlineReflectionContract(scale),
     parsePulse: rec => parsePulseFromFields(rec, scale, cal),
     parseClueTone: rec => parseClueToneFromFields(rec, scale, cal),
@@ -386,15 +393,17 @@ export function createInlineAffectScorer(options: {
   };
 }
 
-export function previewContract(scorer?: InlineAffectScorer) {
+export function previewContract(scorer?: InlineAffectScorer, selfName?: string) {
   const fields = scorer?.observeContract('alarm').schema.properties ?? {
     innerVoice: { type: 'string', minLength: 1, maxLength: 64 },
   };
   const properties = { ...fields, focus: { type: 'string', maxLength: 12 } };
+  const self = selfName?.trim() || '我';
+  const voiceStyle = self === '我' ? '用第一人称' : `按人设自称（如“${self}”）`;
   return {
     instruction: [
-      '我刚读到最新来信，还没有回复。用 JSON 记录这一瞬间我自己的感受，分清对方的经历和我的反应。',
-      'innerVoice 用第一人称简述当下感受，最多 64 字。不要写推理过程、计划或回复。',
+      `${self}刚读到最新来信，还没有回复。用 JSON 记录这一瞬间${self}自己的感受，分清对方的经历和${self}的反应。`,
+      `innerVoice ${voiceStyle}简述当下感受，最多 64 字。不要写推理过程、计划或回复。`,
       'focus 只取来信中引起注意的连续原文，最多 12 字，找不到就填空字符串。',
       scorer ? (scorer.scale === 'numeric' ? NUMERIC_ANCHOR_GUIDE : LEVEL_ANCHOR_GUIDE) : '',
     ].filter(Boolean).join('\n'),

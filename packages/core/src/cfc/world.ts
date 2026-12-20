@@ -51,6 +51,8 @@ interface Options {
   previewEnabled?: boolean;
   /** Staged reasoning preset for proactive turns ('inherit' keeps live Agent session effort). */
   proactiveReasoningPreset?: ReasoningPreset;
+  /** Optional custom self-reference (e.g. companion name) replacing first-person 「我」 in rendered mood/thought prompts. */
+  selfName?: string;
   sleepWindow?: [string, string];
   unknownAckTimeoutMs?: number;
   now?: () => Date;
@@ -271,8 +273,8 @@ export function createWorldCfc(options: Options) {
       if (!scorerActive || options.previewEnabled === false || !input.triggerText.trim()) return;
       const room = options.reflection?.();
       if (!room || (room.observeAllowed && !room.observeAllowed()) || ledger.pending()) return;
-      const provider = input.provider || room.provider;
-      const model = input.model || room.model;
+      const provider = room.sidecar?.provider || input.provider || room.provider;
+      const model = room.sidecar?.model || input.model || room.model;
       if (!room.host.supports(provider, model)) return;
       thinking?.abort();
       observing?.abort();
@@ -290,7 +292,7 @@ export function createWorldCfc(options: Options) {
         if (!current()) return;
         // Keep the prior state out of the score. The cloned engine applies it once below.
         const prompt = buildObservePromptText({ ...input, kind: 'chat', maxTurns: options.observeContextTurns });
-        const contract = previewContract(inlineScorer);
+        const contract = previewContract(inlineScorer, options.selfName);
         const raw = await abortable(privateJson(room.host, {
           provider, model, signal, ...controls, system: room.identity(),
           messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
@@ -357,8 +359,8 @@ export function createWorldCfc(options: Options) {
         : input.kind === 'chat'
           ? `对方刚才说：${trigger || '（无文字）'}\n我刚刚回复：${reply}`
           : `本轮唤醒：${trigger || '（闹钟/日程唤醒）'}\n我刚刚写下或说了：${reply}`;
-      const provider = input.provider || room.provider;
-      const model = input.model || room.model;
+      const provider = room.sidecar?.provider || input.provider || room.provider;
+      const model = room.sidecar?.model || input.model || room.model;
       const inlineObserve = inlineScorer?.observeContract(input.kind);
       void (async () => {
         try {
@@ -462,7 +464,7 @@ export function createWorldCfc(options: Options) {
         const current = () => !call.aborted && ledger.revision() === revision && !ledger.pending();
         const anchor = engine.dumpState();
         const excluded = new Set([...anchor.deliveredClueIds, ...(anchor.reflectedRefs ?? [])]);
-        const recent = renderThoughts(clock.recentThoughts(), id => !!room.excerpt(id));
+        const recent = renderThoughts(clock.recentThoughts(), id => !!room.excerpt(id), options.selfName);
         const result = await reflect(room, point, call, current, excluded, recent, inlineScorer);
         if (!current() || !room.allowed()) return;
         let pulse: AffectPulse;
@@ -484,7 +486,7 @@ export function createWorldCfc(options: Options) {
         const after = clock.snapshot().afterEvent;
         logInnerVoice?.({
           ts: sample.ts, triggeredAt: point.ts, recordedAt, kind: 'reflection', stage: 'committed',
-          provider: room.provider, model: room.model,
+          provider: room.sidecar?.provider || room.provider, model: room.sidecar?.model || room.model,
           innerVoice: result.innerVoice, ref: result.ref, memoryRefs: result.memoryRefs, pulse,
           degraded: result.pulseDegraded,
           ...(after && { valence: after.valence, arousal: after.arousal, mood: after.mood_label }),
@@ -503,7 +505,7 @@ export function createWorldCfc(options: Options) {
       const room = scorerActive ? options.reflection?.() : undefined;
       if (!room) return;
       const entries = clock.pendingThoughts().filter(entry => entry.memoryRefs.every(id => !!room.excerpt(id)));
-      const text = renderThoughts(entries, id => !!room.excerpt(id));
+      const text = renderThoughts(entries, id => !!room.excerpt(id), options.selfName);
       return text ? { text, createdAts: entries.map(entry => entry.createdAt) } : undefined;
     }
 
@@ -532,7 +534,7 @@ export function createWorldCfc(options: Options) {
             moment = { kind: 'followup', waitingSince: Date.parse(waitingSince ?? '') };
           }
           const pending = pendingThoughtBlock();
-          const prompt = [pending?.text, renderMood(attempt.origin, { now: Date.parse(attempt.origin.ts), moment, afterEvent: referenceAtClaim })].filter(Boolean).join('\n\n');
+          const prompt = [pending?.text, renderMood(attempt.origin, { now: Date.parse(attempt.origin.ts), moment, afterEvent: referenceAtClaim, selfName: options.selfName })].filter(Boolean).join('\n\n');
           if (ledger.stillCurrent(attempt.id, signal) && room.enqueue(attempt.triggerId, prompt)) {
             if (pending) triggerThoughts.set(attempt.triggerId, pending.createdAts);
             return;
@@ -698,7 +700,7 @@ export function createWorldCfc(options: Options) {
         // Private chat only carries an independently formed thought. A label after
         // the partner's words can be mistaken for a description of the partner.
         const mood = kind === 'alarm' && options.moodPrompt
-          ? renderMood(run.clock.sample(), { now: Date.parse(now()), moment: { kind }, afterEvent: run.clock.snapshot().afterEvent })
+          ? renderMood(run.clock.sample(), { now: Date.parse(now()), moment: { kind }, afterEvent: run.clock.snapshot().afterEvent, selfName: options.selfName })
           : undefined;
         const text = [pending?.text, mood].filter(Boolean).join('\n\n');
         if (!text) return;

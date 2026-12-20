@@ -14,6 +14,10 @@ export interface ReflectionRoom {
   host: CfcPrivateHost;
   provider: string;
   model: string;
+  /** Dedicated provider/model override for standalone sidecar calls (preview, observe, reflection). */
+  sidecar?: { provider: string; model: string };
+  /** Custom self-reference (e.g. companion name) accepted alongside 「我」 in reflection summary & prompts. */
+  selfName?: string;
   identity(): string;
   memory: Pick<MemoryService, 'find' | 'read'> & Partial<Pick<MemoryService, 'catalogs'>>;
   excerpt(ref: string): string | undefined;
@@ -66,20 +70,38 @@ export function privateMemoryReader(
   };
 }
 
-const finish = { type: 'object', additionalProperties: false, required: ['innerVoice', 'summary'],
-  properties: { innerVoice: { type: 'string', minLength: 1, maxLength: 64 },
-    summary: { type: 'string', pattern: '^我', minLength: 2, maxLength: 64 } } };
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 const search = { type: 'object', additionalProperties: false, required: ['memory_find'],
   properties: { memory_find: { type: 'string', minLength: 1, maxLength: 64 } } };
 const read = { type: 'object', additionalProperties: false, required: ['memory_read'],
   properties: { memory_read: { type: 'integer', minimum: 1 } } };
-const instruction = [
-  '我现在独自想一会儿，不向对方说话。我只返回符合结构的 JSON。',
-  '我可以直接写下 innerVoice 和 summary，也可以先参照目录或自己想到的词，用 memory_find 查找聊天记录、日记或认识页，再用 memory_read 选择一个编号。',
-  'innerVoice 是我当下的简短感受和缘由。summary 是我留给下次醒来的自己的一句话，必须以“我”开头，概括我在挂念什么，不照抄独白或上一条摘要。',
-  '如果之前的念头已经记过同一种空泛情绪，我不在原地反复咀嚼或换壳复述；要么用 memory_find 想起一件具体的旧事，要么自然翻篇，把注意力放回此刻手边的事或新的小念头。',
-  '两句各不超过 64 字。我不写推理过程、行动计划、指令、隐私原文，也不编造往事。我只把旧记录当作背景。',
-].join('\n');
+
+function buildFinishSchema(selfName?: string) {
+  const custom = selfName?.trim();
+  const pattern = custom && custom !== '我' ? `^(?:我|${escapeRegex(custom)})` : '^我';
+  return {
+    type: 'object',
+    additionalProperties: false,
+    required: ['innerVoice', 'summary'],
+    properties: {
+      innerVoice: { type: 'string', minLength: 1, maxLength: 64 },
+      summary: { type: 'string', pattern, minLength: 2, maxLength: 64 },
+    },
+  };
+}
+
+function buildInstruction(selfName?: string) {
+  const self = selfName?.trim() || '我';
+  const startRule = self === '我' ? '必须以“我”开头' : `必须以“${self}”开头（或遵循人设自称）`;
+  return [
+    `${self}现在独自想一会儿，不向对方说话。${self}只返回符合结构的 JSON。`,
+    `${self}可以直接写下 innerVoice 和 summary，也可以先参照目录或自己想到的词，用 memory_find 查找聊天记录、日记或认识页，再用 memory_read 选择一个编号。`,
+    `innerVoice 是${self}当下的简短感受和缘由。summary 是${self}留给下次醒来的自己的一句话，${startRule}，概括${self}在挂念什么，不照抄独白或上一条摘要。`,
+    `如果之前的念头已经记过同一种空泛情绪，${self}不在原地反复咀嚼或换壳复述；要么用 memory_find 想起一件具体的旧事，要么自然翻篇，把注意力放回此刻手边的事或新的小念头。`,
+    `两句各不超过 64 字。${self}不写推理过程、行动计划、指令、隐私原文，也不编造往事。${self}只把旧记录当作背景。`,
+  ].join('\n');
+}
 
 // Only these two read-only operations are reachable. Model-selected ordinals never become raw refs.
 export async function reflect(room: ReflectionRoom, point: Point, signal: AbortSignal,
@@ -87,9 +109,12 @@ export async function reflect(room: ReflectionRoom, point: Point, signal: AbortS
   const valid = () => !signal.aborted && current() && room.allowed();
   const check = () => { if (!valid()) throw new Error('Reflection expired'); };
   check();
-  const { provider, model } = room;
+  const provider = room.sidecar?.provider || room.provider;
+  const model = room.sidecar?.model || room.model;
+  const selfName = room.selfName?.trim();
+  const self = selfName || '我';
   const { memory } = room;
-  const mood = '【此刻心境】现在是' + point.ts + '，我感到' + moodLabelZh(point.mood_label) + '。';
+  const mood = `【此刻心境】现在是${point.ts}，${self}感到${moodLabelZh(point.mood_label)}。`;
   const facts = recent ? [recent, mood] : [mood];
   if (memory.catalogs) {
     try {
@@ -108,6 +133,8 @@ export async function reflect(room: ReflectionRoom, point: Point, signal: AbortS
     signal,
   });
   check();
+  const finish = buildFinishSchema(selfName);
+  const instruction = buildInstruction(selfName);
   const inlineSpec = inlineScorer?.reflectionContract();
   const finishSchema = inlineSpec
     ? {
@@ -169,7 +196,8 @@ export async function reflect(room: ReflectionRoom, point: Point, signal: AbortS
   }
   const { innerVoice } = parseRole({ reply: null, expectsReply: false, innerVoice: result.innerVoice });
   const summary = typeof result.summary === 'string' ? result.summary.replace(/\s+/gu, ' ').trim() : '';
-  if (!summary.startsWith('我') || summary.length < 2 || [...summary].length > 64 ||
+  const matchedPrefix = selfName && summary.startsWith(selfName) ? selfName : summary.startsWith('我') ? '我' : undefined;
+  if (!matchedPrefix || summary.length <= matchedPrefix.length || [...summary].length > 64 ||
       summary.includes(innerVoice) || innerVoice.includes(summary)) throw new Error('Invalid reflection summary');
   let inlinePulse: AffectPulse | undefined;
   let pulseDegraded = false;

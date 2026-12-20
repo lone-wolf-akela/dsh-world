@@ -1,4 +1,8 @@
-import { BlockAssembler, isAgentLoopRequest, LlmRuntime, type GenerateOptions, type LlmResolvedModelInfo, type ReasoningEffortId, type RequestMessage, type StreamChunk, type TokenUsage } from '@deepseek-ai/dsh-llm';
+import {
+  BlockAssembler, createAssistantMessage, createToolResultMessage, isAgentLoopRequest, LlmRuntime,
+  type ContentBlock, type GenerateOptions, type LlmResolvedModelInfo, type ReasoningEffortId,
+  type ReplayEnvelope, type RequestMessage, type StreamChunk, type TokenUsage, type ToolCallBlock,
+} from '@deepseek-ai/dsh-llm';
 import type { AffectPulse } from './backends.ts';
 import { parseRole, roleInstruction, roleSchema } from './turn.ts';
 
@@ -6,6 +10,13 @@ const maxOutputChars = 64 * 1024;
 const maxChunks = 32 * 1024;
 const privateCapability = 'dsh-world-cfc-private-v1' as const;
 const instructions = `${roleInstruction}\nJSON Schema: ${JSON.stringify(roleSchema)}`;
+const PROACTIVE_TOOL_FORBIDDEN = '当前为主动表达回合，禁止调用任何工具。请不要调用工具，直接按上文要求以合法 JSON 格式输出回复（或将 reply 设为 null 保持沉默）。';
+
+function formatRoleInstruction(role: { instruction: string; schema: object }): string {
+  return role.instruction === roleInstruction && role.schema === roleSchema
+    ? instructions
+    : `${role.instruction}\nJSON Schema: ${JSON.stringify(role.schema)}`;
+}
 
 export type CfcRoleOutput = ReturnType<typeof parseRole> & {
   pulse?: AffectPulse;
@@ -30,11 +41,13 @@ export interface PrivateCallControls {
 export interface CfcPrivateHost {
   readonly protocol: typeof privateCapability;
   readonly finalOnly?: boolean;
+  /** Keep tools and toolHistory intact during proactive expression to preserve provider KV cache; reject tool calls in memory. */
+  readonly preserveTools?: boolean;
   supports(provider: string, model: string): boolean;
   /** Resolve exact model info for provider/model when supported by host runtime. */
   resolveModelInfo?(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo | undefined>;
   /** Calls the same provider/model once, below public middleware. Must not log its request or raw response. */
-  dispatch(request: GenerateOptions, role: { instruction: string; schema: object }): AsyncIterable<StreamChunk>;
+  dispatch(request: GenerateOptions, role?: { instruction: string; schema: object }): AsyncIterable<StreamChunk>;
   withContext?(request: GenerateOptions, text: string): AsyncIterable<StreamChunk>;
 }
 
@@ -180,7 +193,7 @@ function getPrivateAdapterStream(runtime: unknown): ((options: GenerateOptions) 
 /** Verifies the internal adapterStream boundary directly on LlmRuntime without pinning a single package release string. */
 export function createLockedDshPrivateHost(
   runtime: unknown, allowsRoute: (provider: string, model: string) => boolean,
-  options: { finalOnly?: boolean | (() => boolean) } = {},
+  options: { finalOnly?: boolean | (() => boolean); preserveTools?: boolean | (() => boolean) } = {},
 ): CfcPrivateHost | undefined {
   const raw = getPrivateAdapterStream(runtime);
   if (!raw) return;
@@ -189,6 +202,9 @@ export function createLockedDshPrivateHost(
     protocol: privateCapability,
     get finalOnly() {
       return typeof options.finalOnly === 'function' ? options.finalOnly() === true : options.finalOnly === true;
+    },
+    get preserveTools() {
+      return typeof options.preserveTools === 'function' ? options.preserveTools() === true : options.preserveTools === true;
     },
     supports: allowsRoute,
     async resolveModelInfo(provider: string, model: string, signal?: AbortSignal) {
@@ -207,9 +223,9 @@ export function createLockedDshPrivateHost(
         yield finish;
       }
     },
-    dispatch(request: GenerateOptions, role: { instruction: string; schema: object }): AsyncIterable<StreamChunk> {
-      const text = role.instruction === roleInstruction && role.schema === roleSchema
-        ? instructions : `${role.instruction}\nJSON Schema: ${JSON.stringify(role.schema)}`;
+    dispatch(request: GenerateOptions, role?: { instruction: string; schema: object }): AsyncIterable<StreamChunk> {
+      if (!role) return Reflect.apply(raw, runtime, [request]) as AsyncIterable<StreamChunk>;
+      const text = formatRoleInstruction(role);
       const messages = mergeAdjacentUsers([
         ...request.messages,
         { role: 'user', content: [{ type: 'text', text }] },
@@ -268,18 +284,40 @@ function normalizedPrivateResult(assembler: BlockAssembler, contract?: CfcRoleCo
   return result;
 }
 
+function mergeUsage(a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUsage | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  const merged: TokenUsage = {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+  };
+  for (const key of optionalUsage) {
+    if (a[key] !== undefined || b[key] !== undefined) merged[key] = (a[key] ?? 0) + (b[key] ?? 0);
+  }
+  return merged;
+}
+
 interface CollectResult {
   assembler?: BlockAssembler;
+  toolCalls?: ToolCallBlock[];
+  assistantBlocks?: ContentBlock[];
+  replayState?: ReplayEnvelope;
   usage?: TokenUsage;
   error?: Error;
   aborted?: boolean;
 }
 
-async function collectPrivate(chunks: AsyncIterable<StreamChunk>, valid: () => boolean): Promise<CollectResult> {
+async function collectPrivate(
+  chunks: AsyncIterable<StreamChunk>,
+  valid: () => boolean,
+  captureToolCalls = false,
+): Promise<CollectResult> {
   const assembler = new BlockAssembler();
   const blockChars = new Map<number, number>();
   let totalChars = 0;
   let count = 0, finished = false;
+  let finishKind: string | undefined;
+  let replayState: ReplayEnvelope | undefined;
   let lastUsage: TokenUsage | undefined;
   const setBlockLength = (index: number, nextLen: number) => {
     const prevLen = blockChars.get(index) ?? 0;
@@ -301,13 +339,32 @@ async function collectPrivate(chunks: AsyncIterable<StreamChunk>, valid: () => b
       if (!valid()) return { aborted: true, usage: publicUsage(lastUsage ?? assembler.usage) };
       if (++count > maxChunks || finished) throw new Error('invalid private stream');
       switch (chunk.type) {
-        case 'reasoning-delta': break;
+        case 'reasoning-delta':
+          if (captureToolCalls) assembler.push(chunk);
+          break;
+        case 'tool-call-delta':
+          if (!captureToolCalls) throw new Error('unexpected private stream event');
+          setBlockLength(chunk.index, (blockChars.get(chunk.index) ?? 0) + chunk.argumentsDelta.length);
+          assembler.push(chunk);
+          break;
         case 'block-start':
           if (chunk.blockType === 'text') assembler.push(chunk);
-          else if (chunk.blockType !== 'reasoning') throw new Error('unexpected private block');
+          else if (chunk.blockType === 'reasoning') {
+            if (captureToolCalls) assembler.push(chunk);
+          } else if (captureToolCalls && chunk.blockType === 'tool-call') {
+            assembler.push(chunk);
+          } else throw new Error('unexpected private block');
           break;
         case 'block-end':
-          if (chunk.block.type === 'reasoning') break;
+          if (chunk.block.type === 'reasoning') {
+            if (captureToolCalls) assembler.push(chunk);
+            break;
+          }
+          if (captureToolCalls && chunk.block.type === 'tool-call') {
+            setBlockLength(chunk.index, chunk.block.arguments.length);
+            assembler.push(chunk);
+            break;
+          }
           if (chunk.block.type !== 'text') throw new Error('unexpected private block');
           setBlockLength(chunk.index, chunk.block.text.length);
           assembler.push(chunk);
@@ -317,14 +374,27 @@ async function collectPrivate(chunks: AsyncIterable<StreamChunk>, valid: () => b
           assembler.push(chunk);
           break;
         case 'finish':
-          if (chunk.reason.kind !== 'stop') throw new Error(`private response did not finish (${chunk.reason.kind})`);
+          if (chunk.reason.kind !== 'stop' && !(captureToolCalls && chunk.reason.kind === 'tool-calls')) {
+            throw new Error(`private response did not finish (${chunk.reason.kind})`);
+          }
+          finishKind = chunk.reason.kind;
+          replayState = chunk.replayState;
           finished = true;
           break;
         default: throw new Error('unexpected private stream event');
       }
     }
     if (!finished) throw new Error('missing private stream finish');
-    return { assembler, usage: publicUsage(lastUsage ?? assembler.usage) };
+    const usage = publicUsage(lastUsage ?? assembler.usage);
+    if (captureToolCalls) {
+      const assistantBlocks = assembler.blocks();
+      const toolCalls = assistantBlocks.filter((b): b is ToolCallBlock => b.type === 'tool-call');
+      if (toolCalls.length > 0) {
+        return { toolCalls, assistantBlocks, replayState, usage };
+      }
+      if (finishKind !== 'stop') throw new Error(`private response did not finish (${finishKind})`);
+    }
+    return { assembler, usage };
   } catch (error) {
     return {
       usage: publicUsage(lastUsage ?? assembler.usage),
@@ -368,9 +438,7 @@ export async function* streamCfcPrivateOutput(
   let role: CfcRoleOutput;
   let failure: CfcPrivateFault = 'dispatch';
   try {
-    // With explicit final-only approval, strip tool declarations and fold historical tool protocol blocks.
-    // A provider that returns a tool call anyway is rejected below before the host can execute it.
-    const { tools: _tools, toolHistory: _history, ...privateRequest } = request;
+    const preserveTools = host.preserveTools === true;
     let effortPatch: { reasoningEffort?: ReasoningEffortId } = {};
     if (options?.reasoningPreset && options.reasoningPreset !== 'inherit') {
       const resolved = await resolvePrivateCallControls(host, request.provider, request.model, {
@@ -380,19 +448,54 @@ export async function* streamCfcPrivateOutput(
       });
       if (resolved.reasoningEffort !== undefined) effortPatch = { reasoningEffort: resolved.reasoningEffort };
     }
-    const projected: GenerateOptions = {
-      ...privateRequest,
-      ...effortPatch,
-      messages: projectPrivateRoleMessages(privateRequest.messages),
-      signal,
-    };
+    const baseRequest: GenerateOptions = preserveTools
+      ? { ...request, ...effortPatch, signal }
+      : (() => {
+          // With explicit final-only approval, strip tool declarations and fold historical tool protocol blocks.
+          // A provider that returns a tool call anyway is rejected below before the host can execute it.
+          const { tools: _tools, toolHistory: _history, ...privateRequest } = request;
+          return {
+            ...privateRequest,
+            ...effortPatch,
+            messages: projectPrivateRoleMessages(privateRequest.messages),
+            signal,
+          };
+        })();
     const contract = options?.role;
-    const stream = host.dispatch(
-      withThoughts(projected, recent),
-      contract ? { instruction: contract.instruction, schema: contract.schema } : { instruction: roleInstruction, schema: roleSchema },
-    );
-    const collected = await collectPrivate(stream, valid);
+    const roleSpec = contract ? { instruction: contract.instruction, schema: contract.schema } : { instruction: roleInstruction, schema: roleSchema };
+    const firstRequest = withThoughts(baseRequest, recent);
+    let collected = await collectPrivate(host.dispatch(firstRequest, roleSpec), valid, preserveTools);
     usage = collected.usage;
+    if (preserveTools && collected.toolCalls?.length && collected.assistantBlocks && !collected.error && !collected.aborted) {
+      if (!valid()) {
+        if (usage) yield { type: 'usage', usage };
+        yield aborted();
+        return;
+      }
+      const attempt0Messages = mergeAdjacentUsers([
+        ...firstRequest.messages,
+        { role: 'user', content: [{ type: 'text', text: formatRoleInstruction(roleSpec) }] },
+      ]);
+      const assistantMsg = createAssistantMessage({
+        content: collected.assistantBlocks,
+        source: {
+          provider: request.provider,
+          model: request.model,
+          ...(collected.replayState !== undefined ? { replayState: collected.replayState } : {}),
+        },
+      });
+      const toolResults = collected.toolCalls.map(tc => createToolResultMessage({
+        callId: tc.id,
+        isError: true,
+        content: [{ type: 'text', text: PROACTIVE_TOOL_FORBIDDEN }],
+      }));
+      const retryRequest: GenerateOptions = {
+        ...firstRequest,
+        messages: [...attempt0Messages, assistantMsg, ...toolResults],
+      };
+      collected = await collectPrivate(host.dispatch(retryRequest, undefined), valid, false);
+      usage = mergeUsage(usage, collected.usage);
+    }
     if (collected.error) throw collected.error;
     if (collected.aborted || !collected.assembler) {
       if (usage) yield { type: 'usage', usage };

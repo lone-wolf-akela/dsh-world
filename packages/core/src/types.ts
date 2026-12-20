@@ -20,6 +20,8 @@ export interface WorldConfig {
     innerVoice?: boolean;
     /** Append private inner-voice samples and archive references locally unless explicitly disabled. */
     diagnosticLog?: boolean;
+    /** Custom self-reference (e.g. character name) when persona avoids first-person 「我」. */
+    selfName?: string;
     privateRoute?: { provider: string; model: string; audited: boolean; finalOnly?: boolean };
     embedding?: { modelPath: string; pythonPath?: string };
     proactive?: boolean;
@@ -27,6 +29,10 @@ export interface WorldConfig {
     dream?: { enabled?: boolean };
     llm?: {
       preview?: boolean;
+      /** Dedicated provider/model for standalone sidecar calls (preview, innerVoice observe, reflection) that do not share the main session prefix. */
+      sidecarRoute?: { provider: string; model: string };
+      /** Keep tools & toolHistory intact during proactive expression to preserve KV cache; reject unexpected tool calls in-memory. */
+      preserveProactiveTools?: boolean;
       reasoning?: { observe?: string; reflect?: string; proactive?: string };
       maxTokens?: { observe?: number; reflect?: number };
       observeContextTurns?: number;

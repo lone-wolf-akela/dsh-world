@@ -76,6 +76,7 @@ export const coreConfigFields = {
     moodPrompt: z.boolean(),
     innerVoice: z.boolean(),
     diagnosticLog: z.boolean().default(true).description('将内心 OS 和时间、记忆索引追加到本世界的私有文件，可关闭'),
+    selfName: z.string().description('角色自称（当人设不使用第一人称「我」时，用于心境、念头和反思摘要校验）'),
     privateRoute: z.object({ provider: z.string().default(''), model: z.string().default(''), audited: z.boolean().default(false), finalOnly: z.boolean().default(false) }),
     embedding: z.object({ modelPath: z.string().default(''), pythonPath: z.string() }),
     proactive: z.boolean(),
@@ -83,6 +84,8 @@ export const coreConfigFields = {
     dream: z.object({ enabled: z.boolean() }),
     llm: z.object({
       preview: z.boolean().description('回复前增加一次私有感受请求，默认开启'),
+      sidecarRoute: z.object({ provider: z.string().default(''), model: z.string().default('') }),
+      preserveProactiveTools: z.boolean().default(false),
       reasoning: z.object({ observe: z.string(), reflect: z.string(), proactive: z.string() }),
       maxTokens: z.object({ observe: z.number(), reflect: z.number() }),
       observeContextTurns: z.number(),
@@ -646,11 +649,16 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
           const agent = homeId && lifeCtx.agents.list().find(value => value.id === homeId);
           if (!homeId || !agent || !cfcHost) return;
           const live = resolveAgentRoute(agent);
-          const provider = live?.provider;
-          const model = live?.model;
+          const sidecarCfg = config.cfc?.llm?.sidecarRoute;
+          const sidecar = sidecarCfg?.provider && sidecarCfg?.model
+            ? { provider: sidecarCfg.provider, model: sidecarCfg.model }
+            : undefined;
+          const provider = sidecar?.provider ?? live?.provider;
+          const model = sidecar?.model ?? live?.model;
           if (!provider || !model || !cfcHost.supports(provider, model)) return;
           return {
-            provider, model, host: cfcHost, memory: memoryService,
+            provider, model, sidecar, selfName: config.cfc?.selfName?.trim() || undefined,
+            host: cfcHost, memory: memoryService,
             reasoningPreset: cfcBackend.reasoning,
             maxTokens: config.cfc?.llm?.maxTokens,
             allowed: () => life === runtime && power.running() && runtime.isHome(homeId) && inWorldSession(agent.session)
@@ -663,7 +671,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
             identity() {
               const persona = readPersona(personaFile);
               const { companion, partner } = names();
-              return [`你是${companion}，你的伴侣是${partner}。`, persona.我是谁, persona.性格, persona.愿景].join('\n').slice(0, 2048);
+              return [`你是${companion}，你的伴侣是${partner}。`, persona.我是谁, persona.性格, persona.愿景].join('\n').slice(0, 4096);
             },
             spent: runtime.cfcReflectionSpent,
             excerpt: privateMemoryReader(store.memory, homeId, id => archiveSession(id) && store.channelType(id) !== 'group', partnerAccounts, { diaryDir: options.diaryDir, wikiDir }),
