@@ -46,16 +46,33 @@ export function isPeak(at: Date): boolean {
   const hour = beijing.getUTCHours();
   return PEAK_HOURS.some(([from, to]) => hour >= from && hour < to);
 }
-/** What one model step cost in CNY. Cache hits and cache writes are reported apart from uncached input; reasoning is part of the output. */
-export function stepCost(usage: TokenUsage, model: string, at: Date): number {
+export interface PricedUsage {
+  yuan: number;
+  unknownPrice: boolean;
+  tokens: { hit: number; miss: number; write: number; out: number };
+}
+
+/** Provider-aware cost estimate; falls back to Flash pricing for yuan while flagging unknown models explicitly. */
+export function priceUsage(provider: string | undefined, model: string, usage: TokenUsage, at: Date): PricedUsage {
   const lower = model.toLowerCase();
-  const price = PRICES.find(([id]) => lower.includes(id))?.[1] ?? FLASH;
+  const matched = PRICES.find(([id]) => lower.includes(id))?.[1];
+  const isLocal = Boolean(provider && /^(ollama|local|vllm|lmstudio|llama\.?cpp)/i.test(provider.trim()));
+  const price = matched ?? (isLocal ? { hit: [0, 0] as [number, number], miss: [0, 0] as [number, number], out: [0, 0] as [number, number] } : FLASH);
   const peak = isPeak(at) ? 1 : 0;
-  const cacheWrite = usage.cacheWriteTokens ?? 0;
+  const hit = usage.cacheReadTokens ?? 0;
+  const miss = usage.inputTokens;
+  const write = usage.cacheWriteTokens ?? 0;
+  const out = usage.outputTokens;
   const writeRate = price.miss[peak] * (price.cacheWriteMultiplier ?? 1);
   // From 2027-01-12, Gemini 4 implicit cache writes bill at 1.25x when not already broken out in cacheWriteTokens.
-  const missRate = lower.includes('gemini-4-') && cacheWrite === 0 && at.getTime() >= GEMINI_4_CACHE_WRITE_BILLING_AT
+  const missRate = lower.includes('gemini-4-') && write === 0 && at.getTime() >= GEMINI_4_CACHE_WRITE_BILLING_AT
     ? writeRate
     : price.miss[peak];
-  return ((usage.cacheReadTokens ?? 0) * price.hit[peak] + cacheWrite * writeRate + usage.inputTokens * missRate + usage.outputTokens * price.out[peak]) / 1e6;
+  const yuan = (hit * price.hit[peak] + write * writeRate + miss * missRate + out * price.out[peak]) / 1e6;
+  return { yuan, unknownPrice: !matched && !isLocal, tokens: { hit, miss, write, out } };
+}
+
+/** What one model step cost in CNY. Cache hits and cache writes are reported apart from uncached input; reasoning is part of the output. */
+export function stepCost(usage: TokenUsage, model: string, at: Date): number {
+  return priceUsage(undefined, model, usage, at).yuan;
 }
