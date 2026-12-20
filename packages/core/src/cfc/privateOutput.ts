@@ -214,13 +214,12 @@ export function createLockedDshPrivateHost(
     },
     async *withContext(request: GenerateOptions, text: string): AsyncIterable<StreamChunk> {
       if (!allowsRoute(request.provider, request.model) || request.signal?.aborted) { yield aborted(); return; }
-      // Only the first chat step sees the preview. Preserve its tools and response format.
+      // Only the first chat step sees the preview. Preserve its tools, response format, and replayState (e.g. Gemini thought_signature).
       const chunks = Reflect.apply(raw, runtime, [withThoughts(request, text, true)]) as AsyncIterable<StreamChunk>;
       for await (const chunk of chunks) {
         if (chunk.type !== 'finish') { yield chunk; continue; }
         if (chunk.reason.kind === 'error') { yield fail(); return; }
-        const { replayState: _replay, ...finish } = chunk;
-        yield finish;
+        yield chunk;
       }
     },
     dispatch(request: GenerateOptions, role?: { instruction: string; schema: object }): AsyncIterable<StreamChunk> {

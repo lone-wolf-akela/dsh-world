@@ -261,3 +261,24 @@ test('controller wires preserveTools and gates sidecarRoute before activation', 
   assert.equal(ctrl.host?.supports('deepseek-official', 'deepseek-v4-pro'), false);
   assert.equal(ctrl.host?.supports('other', 'rogue-model'), false);
 });
+
+test('withContext preserves finish.replayState so Gemini tool-call thought_signature survives into step 2', async t => {
+  const sig = { response: { id: 'r1' }, blocks: [{ thoughtSignature: 'sig-cancel-alarm' }] };
+  const { ctx } = await hostFixture(t, async function* () {
+    yield { type: 'block-start', index: 0, blockType: 'tool-call' };
+    yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('tc-1'), name: 'cancel_alarm', arguments: '{}' } };
+    yield { type: 'finish', reason: { kind: 'tool-calls' }, replayState: sig };
+  });
+  const host = createLockedDshPrivateHost(ctx.llm, () => true, { finalOnly: true })!;
+  const chunks: StreamChunk[] = [];
+  for await (const chunk of host.withContext!({
+    provider: 'test',
+    model: 'test',
+    messages: [user('hi')],
+  }, '【背景，仅供参考】{"valence":0.2,"arousal":0.1,"focus":"hi"}')) {
+    chunks.push(chunk);
+  }
+  const finish = chunks.find(c => c.type === 'finish');
+  assert.ok(finish && finish.type === 'finish');
+  assert.deepEqual(finish.replayState, sig);
+});
