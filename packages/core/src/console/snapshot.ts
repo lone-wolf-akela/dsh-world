@@ -45,6 +45,8 @@ export interface ModelsSnapshot {
     model: string;
     source: 'world' | 'config';
   } | null;
+  sidecarReasoningEffort?: string;
+  sidecarDefaultReasoning?: string;
   sidecarSupported: boolean;
   homeSessionId: string | null;
   options: ModelOption[];

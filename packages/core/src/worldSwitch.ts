@@ -33,7 +33,7 @@ export function cfcRouteKey(provider?: string, model?: string): string | undefin
   return p && m ? `${p}/${m}` : undefined;
 }
 
-interface WorldSettings { running: boolean; listenEnabled?: boolean; started?: true; resumeAt?: number; dailyBudget?: number; memoryTurns?: number; memoryBlock?: MemoryBlockLimits; coldHours?: number; autoRecall?: boolean; selfMaxChars?: number; wikiCatalogMaxChars?: number; turnPrompt?: string; archiveScope?: MemoryArchiveScope; workspacePermission?: string; chatModel?: ModelRouteSelection; sidecarModel?: ModelRouteSelection | null; wechatContext?: number; wechatBufferSeconds?: number; wechatPartner?: string; wechatEnabled?: boolean; cottageEnabled?: boolean; qqEnabled?: boolean; balconyPort?: number; computerEnabled?: boolean; desktopEnabled?: boolean; compactAfterReview?: boolean; compactionSwapped?: boolean; consoleSwitchesOnly?: boolean; reviewTime?: string; wakeTime?: string; inboxEnabled?: boolean; inboxMode?: InboxMode; inboxIgnore?: string[]; inboxAllow?: string[]; cfc?: { enabled?: boolean; audited?: boolean; auditedRoutes?: string[]; recallThreshold?: number; expressionThreshold?: number } }
+interface WorldSettings { running: boolean; listenEnabled?: boolean; started?: true; resumeAt?: number; dailyBudget?: number; memoryTurns?: number; memoryBlock?: MemoryBlockLimits; coldHours?: number; autoRecall?: boolean; selfMaxChars?: number; wikiCatalogMaxChars?: number; turnPrompt?: string; archiveScope?: MemoryArchiveScope; workspacePermission?: string; chatModel?: ModelRouteSelection; sidecarModel?: ModelRouteSelection | null; sidecarReasoningEffort?: string; wechatContext?: number; wechatBufferSeconds?: number; wechatPartner?: string; wechatEnabled?: boolean; cottageEnabled?: boolean; qqEnabled?: boolean; balconyPort?: number; computerEnabled?: boolean; desktopEnabled?: boolean; compactAfterReview?: boolean; compactionSwapped?: boolean; consoleSwitchesOnly?: boolean; reviewTime?: string; wakeTime?: string; inboxEnabled?: boolean; inboxMode?: InboxMode; inboxIgnore?: string[]; inboxAllow?: string[]; cfc?: { enabled?: boolean; audited?: boolean; auditedRoutes?: string[]; recallThreshold?: number; expressionThreshold?: number } }
 export interface InboxSettingsPatch { mode?: InboxMode; ignore?: readonly string[] | null; allow?: readonly string[] }
 /** Places in the memory block when nothing else is set. */
 export const DEFAULT_MEMORY_BLOCK = Object.freeze({ notes: 50, turns: 50 });
@@ -83,6 +83,7 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
     ...(validWorkspacePermission(stored?.workspacePermission) ? { workspacePermission: stored.workspacePermission } : {}),
     ...(parseStoredModelRoute(stored?.chatModel) ? { chatModel: parseStoredModelRoute(stored?.chatModel) } : {}),
     ...(stored?.sidecarModel === null ? { sidecarModel: null } : parseStoredModelRoute(stored?.sidecarModel, false) ? { sidecarModel: parseStoredModelRoute(stored?.sidecarModel, false) } : {}),
+    ...(typeof stored?.sidecarReasoningEffort === 'string' && stored.sidecarReasoningEffort.trim() ? { sidecarReasoningEffort: stored.sidecarReasoningEffort.trim() } : {}),
     ...(validWechatContext(stored?.wechatContext) ? { wechatContext: stored.wechatContext } : {}),
     ...(validWechatBuffer(stored?.wechatBufferSeconds) ? { wechatBufferSeconds: stored.wechatBufferSeconds } : {}),
     ...(validWechatPartner(stored?.wechatPartner) ? { wechatPartner: stored.wechatPartner } : {}),
@@ -182,6 +183,12 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
       const parsed = parseStoredModelRoute(next, false);
       if (!parsed) throw new Error('后台思考模型必须包含有效的服务商和模型名称');
       save({ ...rest, sidecarModel: parsed });
+    },
+    sidecarReasoningEffort: (): string | undefined => settings.sidecarReasoningEffort,
+    setSidecarReasoningEffort(effort: string | undefined): void {
+      const { sidecarReasoningEffort: _old, ...rest } = settings;
+      const trimmed = effort?.trim();
+      save(trimmed ? { ...rest, sidecarReasoningEffort: trimmed } : rest);
     },
     /** After each evening look back her home is compacted, which is when the 「我」 she has just rewritten takes effect; on unless the partner turns it off. */
     compactAfterReview: () => settings.compactAfterReview !== false,

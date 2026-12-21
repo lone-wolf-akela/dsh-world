@@ -39,6 +39,8 @@ export interface ModelSettingsPatch {
   chat?: ModelRouteSelection;
   /** `null` follows the chat model; object selects a dedicated background thinking model. */
   sidecar?: { provider: string; model: string } | null;
+  /** Explicit reasoning effort for background thinking calls; `null` restores config default. */
+  sidecarReasoningEffort?: string | null;
   /** When true and VA-CfC is already enabled + audited, add the selected chat route to auditedRoutes. */
   auditCfcRoute?: boolean;
 }
@@ -48,6 +50,7 @@ export interface ModelSettingsResult {
   homeSessionId: string | null;
   chat: ModelRouteSelection | null;
   sidecar: { provider: string; model: string } | null;
+  sidecarReasoningEffort?: string;
 }
 
 /** What the console can change: whether her world runs, and her persona and world prompt. */
@@ -350,8 +353,8 @@ async function write(actions: ConsoleActions, path: string, body: Record<string,
     }
     case '/console/models': {
       if (!actions.setModels) return { status: 404, body: { error: '当前宿主不支持模型设置' } };
-      const { chat, sidecar, auditCfcRoute } = body ?? {};
-      if (chat === undefined && sidecar === undefined) return bad('至少需要选择对话模型或后台思考模型');
+      const { chat, sidecar, sidecarReasoningEffort, auditCfcRoute } = body ?? {};
+      if (chat === undefined && sidecar === undefined && sidecarReasoningEffort === undefined) return bad('至少需要选择对话模型、后台思考模型或思考强度');
       if (auditCfcRoute !== undefined && typeof auditCfcRoute !== 'boolean') return bad('auditCfcRoute 必须是布尔值');
       let parsedChat: ModelRouteSelection | undefined;
       if (chat !== undefined) {
@@ -371,10 +374,17 @@ async function write(actions: ConsoleActions, path: string, body: Record<string,
           parsedSidecar = { provider: sidecar.provider.trim(), model: sidecar.model.trim() };
         }
       }
+      let parsedSidecarEffort: string | null | undefined;
+      if (sidecarReasoningEffort !== undefined) {
+        if (sidecarReasoningEffort === null) parsedSidecarEffort = null;
+        else if (typeof sidecarReasoningEffort === 'string' && sidecarReasoningEffort.trim()) parsedSidecarEffort = sidecarReasoningEffort.trim();
+        else return bad('后台思考强度必须是非空字符串或 null');
+      }
       try {
         const result = await actions.setModels({
           ...(parsedChat !== undefined ? { chat: parsedChat } : {}),
           ...(parsedSidecar !== undefined ? { sidecar: parsedSidecar } : {}),
+          ...(parsedSidecarEffort !== undefined ? { sidecarReasoningEffort: parsedSidecarEffort } : {}),
           ...(auditCfcRoute !== undefined ? { auditCfcRoute } : {}),
         });
         return ok({ ok: true, ...result });

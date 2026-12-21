@@ -24,8 +24,9 @@ interface AgentDefaultModelLike {
 
 export interface WorldModelsDeps {
   ctx: Context;
-  power: Pick<WorldSwitch, 'chatModel' | 'setChatModel' | 'sidecarModel' | 'setSidecarModel' | 'cfcSettings' | 'setCfcSettings'>;
+  power: Pick<WorldSwitch, 'chatModel' | 'setChatModel' | 'sidecarModel' | 'setSidecarModel' | 'sidecarReasoningEffort' | 'setSidecarReasoningEffort' | 'cfcSettings' | 'setCfcSettings'>;
   configSidecarRoute?: { provider: string; model: string };
+  sidecarDefaultReasoning?: string;
   sidecarSupported: boolean;
   homeSessionId(): string | undefined;
   isArchived(sessionId: string): boolean;
@@ -133,9 +134,12 @@ export function createWorldModels(deps: WorldModelsDeps) {
   }
 
   async function snapshot(): Promise<ModelsSnapshot> {
+    const sidecarReasoningEffort = deps.power.sidecarReasoningEffort();
     return {
       chat: currentChat(),
       sidecar: effectiveSidecar(),
+      ...(sidecarReasoningEffort ? { sidecarReasoningEffort } : {}),
+      ...(deps.sidecarDefaultReasoning ? { sidecarDefaultReasoning: deps.sidecarDefaultReasoning } : {}),
       sidecarSupported: deps.sidecarSupported,
       homeSessionId: deps.homeSessionId() ?? null,
       options: await listCatalogOptions(),
@@ -145,6 +149,18 @@ export function createWorldModels(deps: WorldModelsDeps) {
   async function apply(patch: ModelSettingsPatch): Promise<ModelSettingsResult> {
     if (patch.chat !== undefined) await validateRoute(patch.chat, true);
     if (patch.sidecar !== undefined && patch.sidecar !== null) await validateRoute(patch.sidecar, false);
+    if (typeof patch.sidecarReasoningEffort === 'string') {
+      const targetSidecar = patch.sidecar !== undefined
+        ? (patch.sidecar ?? patch.chat ?? currentChat())
+        : (effectiveSidecar() ?? patch.chat ?? currentChat());
+      if (targetSidecar) {
+        await validateRoute({
+          provider: targetSidecar.provider,
+          model: targetSidecar.model,
+          reasoningEffort: patch.sidecarReasoningEffort,
+        }, true);
+      }
+    }
 
     const homeId = deps.homeSessionId() ?? null;
     let homeSwitched = false;
@@ -191,6 +207,9 @@ export function createWorldModels(deps: WorldModelsDeps) {
     if (patch.sidecar !== undefined) {
       deps.power.setSidecarModel(patch.sidecar);
     }
+    if (patch.sidecarReasoningEffort !== undefined) {
+      deps.power.setSidecarReasoningEffort(patch.sidecarReasoningEffort ?? undefined);
+    }
 
     if (patch.auditCfcRoute === true && deps.sidecarSupported) {
       const cfcSw = deps.power.cfcSettings();
@@ -205,6 +224,7 @@ export function createWorldModels(deps: WorldModelsDeps) {
 
     const latestChat = currentChat();
     const latestSidecar = effectiveSidecar();
+    const latestSidecarEffort = deps.power.sidecarReasoningEffort();
     return {
       homeSwitched,
       homeSessionId: homeId,
@@ -216,6 +236,7 @@ export function createWorldModels(deps: WorldModelsDeps) {
           }
         : null,
       sidecar: latestSidecar ? { provider: latestSidecar.provider, model: latestSidecar.model } : null,
+      ...(latestSidecarEffort ? { sidecarReasoningEffort: latestSidecarEffort } : {}),
     };
   }
 

@@ -619,19 +619,20 @@ function worldConsole(react, worldId, createExtension) {
       var savedChat = models && models.chat ? encodeModelKey(models.chat.provider, models.chat.model) : ''
       var savedEffort = models && models.chat && models.chat.reasoningEffort ? String(models.chat.reasoningEffort) : ''
       var savedSidecar = models && models.sidecar ? encodeModelKey(models.sidecar.provider, models.sidecar.model) : ''
-      var savedKey = savedChat + '|' + savedEffort + '|' + savedSidecar
+      var savedSidecarEffort = models && models.sidecarReasoningEffort ? String(models.sidecarReasoningEffort) : ''
+      var savedKey = savedChat + '|' + savedEffort + '|' + savedSidecar + '|' + savedSidecarEffort
       var state = useState(function () {
-        var initial = { chat: savedChat, effort: savedEffort, sidecar: savedSidecar }
+        var initial = { chat: savedChat, effort: savedEffort, sidecar: savedSidecar, sidecarEffort: savedSidecarEffort }
         return { saved: initial, draft: Object.assign({}, initial) }
       }), selection = state[0], setSelection = state[1]
       var busyState = useState(false), busy = busyState[0], setBusy = busyState[1]
       var msgState = useState(''), msg = msgState[0], setMsg = msgState[1]
       useEffect(function () {
-        var nextSaved = { chat: savedChat, effort: savedEffort, sidecar: savedSidecar }
+        var nextSaved = { chat: savedChat, effort: savedEffort, sidecar: savedSidecar, sidecarEffort: savedSidecarEffort }
         setSelection(function (current) {
           var prevSaved = current.saved
-          if (prevSaved.chat === nextSaved.chat && prevSaved.effort === nextSaved.effort && prevSaved.sidecar === nextSaved.sidecar) return current
-          var untouched = current.draft.chat === prevSaved.chat && current.draft.effort === prevSaved.effort && current.draft.sidecar === prevSaved.sidecar
+          if (prevSaved.chat === nextSaved.chat && prevSaved.effort === nextSaved.effort && prevSaved.sidecar === nextSaved.sidecar && prevSaved.sidecarEffort === nextSaved.sidecarEffort) return current
+          var untouched = current.draft.chat === prevSaved.chat && current.draft.effort === prevSaved.effort && current.draft.sidecar === prevSaved.sidecar && current.draft.sidecarEffort === prevSaved.sidecarEffort
           return { saved: nextSaved, draft: untouched ? Object.assign({}, nextSaved) : current.draft }
         })
       }, [savedKey])
@@ -676,15 +677,22 @@ function worldConsole(react, worldId, createExtension) {
       var sidecarGroups = buildGroups([savedSidecar, draft.sidecar])
       var selectedChatOpt = findOption(draft.chat)
       var efforts = list(selectedChatOpt && selectedChatOpt.efforts)
+      var selectedSidecarOpt = findOption(draft.sidecar || draft.chat)
+      var sidecarEfforts = list(selectedSidecarOpt && selectedSidecarOpt.efforts)
       var chatChanged = draft.chat !== selection.saved.chat || draft.effort !== selection.saved.effort
       var sidecarChanged = Boolean(models.sidecarSupported) && draft.sidecar !== selection.saved.sidecar
-      var dirty = chatChanged || sidecarChanged
+      var sidecarEffortChanged = Boolean(models.sidecarSupported) && draft.sidecarEffort !== selection.saved.sidecarEffort
+      var sidecarAnyChanged = sidecarChanged || sidecarEffortChanged
+      var dirty = chatChanged || sidecarAnyChanged
       var cfcEnabled = Boolean(props.cfc && props.cfc.enabled)
       function onChatChange(nextKey) {
         var nextOpt = findOption(nextKey)
         var nextEfforts = list(nextOpt && nextOpt.efforts)
         var keepEffort = draft.effort && nextEfforts.some(function (e) { return e.id === draft.effort }) ? draft.effort : ''
-        setSelection({ saved: selection.saved, draft: Object.assign({}, draft, { chat: nextKey, effort: keepEffort }) })
+        var keepSidecarEffort = draft.sidecar
+          ? draft.sidecarEffort
+          : (draft.sidecarEffort && nextEfforts.some(function (e) { return e.id === draft.sidecarEffort }) ? draft.sidecarEffort : '')
+        setSelection({ saved: selection.saved, draft: Object.assign({}, draft, { chat: nextKey, effort: keepEffort, sidecarEffort: keepSidecarEffort }) })
         setMsg('')
       }
       function onEffortChange(nextEffort) {
@@ -692,7 +700,14 @@ function worldConsole(react, worldId, createExtension) {
         setMsg('')
       }
       function onSidecarChange(nextKey) {
-        setSelection({ saved: selection.saved, draft: Object.assign({}, draft, { sidecar: nextKey }) })
+        var nextTarget = findOption(nextKey || draft.chat)
+        var nextEfforts = list(nextTarget && nextTarget.efforts)
+        var keepSidecarEffort = draft.sidecarEffort && nextEfforts.some(function (e) { return e.id === draft.sidecarEffort }) ? draft.sidecarEffort : ''
+        setSelection({ saved: selection.saved, draft: Object.assign({}, draft, { sidecar: nextKey, sidecarEffort: keepSidecarEffort }) })
+        setMsg('')
+      }
+      function onSidecarEffortChange(nextEffort) {
+        setSelection({ saved: selection.saved, draft: Object.assign({}, draft, { sidecarEffort: nextEffort }) })
         setMsg('')
       }
       function resetDraft() {
@@ -711,13 +726,16 @@ function worldConsole(react, worldId, createExtension) {
         if (sidecarChanged) {
           payload.sidecar = draft.sidecar ? decodeModelKey(draft.sidecar) : null
         }
+        if (sidecarEffortChanged) {
+          payload.sidecarReasoningEffort = draft.sidecarEffort || null
+        }
         setBusy(true); setMsg('')
         post('models', payload).then(function (res) {
           var nextSaved = Object.assign({}, draft)
           setSelection({ saved: nextSaved, draft: Object.assign({}, nextSaved) })
           var chatName = routeLabel(draft.chat) + (draft.effort ? ' (' + draft.effort + ')' : '')
-          var sidecarName = routeLabel(draft.sidecar, '跟随对话模型')
-          if (chatChanged && sidecarChanged) {
+          var sidecarName = routeLabel(draft.sidecar, '跟随对话模型') + (draft.sidecarEffort ? ' (' + draft.sidecarEffort + ')' : '')
+          if (chatChanged && sidecarAnyChanged) {
             setMsg(res && res.homeSwitched
               ? '已生效：主对话会话已切换为 ' + chatName + '，后台思考模型为 ' + sidecarName + '。'
               : '已保存对话模型（' + chatName + '）与后台思考模型（' + sidecarName + '），家会话打开后自动生效。')
@@ -742,7 +760,7 @@ function worldConsole(react, worldId, createExtension) {
       return h(Card, { title: '模型设置', delay: 90 },
         KV([
           ['当前对话模型', routeLabel(selection.saved.chat) + (selection.saved.effort ? ' · ' + selection.saved.effort : '')],
-          models.sidecarSupported ? ['后台思考模型', routeLabel(selection.saved.sidecar, '跟随对话模型')] : null,
+          models.sidecarSupported ? ['后台思考模型', routeLabel(selection.saved.sidecar, '跟随对话模型') + (selection.saved.sidecarEffort ? ' · ' + selection.saved.sidecarEffort : '')] : null,
         ]),
         h('div', { className: 'dw-model-field' },
           h('label', { htmlFor: 'dw-chat-model-' + worldId }, '对话模型'),
@@ -778,6 +796,17 @@ function worldConsole(react, worldId, createExtension) {
             h('option', { value: '' }, '跟随对话模型'),
             renderOptionGroups(sidecarGroups)),
           h('div', { className: 'dw-muted' }, '用于 VA-CfC 后台感受预览、回复后观察与自主思考。')) : null,
+        models.sidecarSupported && sidecarEfforts.length ? h('div', { className: 'dw-model-field' },
+          h('label', { htmlFor: 'dw-sidecar-effort-' + worldId }, '后台思考强度'),
+          h('select', {
+            id: 'dw-sidecar-effort-' + worldId,
+            'aria-label': '后台思考强度',
+            value: draft.sidecarEffort,
+            disabled: busy,
+            onChange: function (e) { onSidecarEffortChange(e.target.value) },
+          },
+            h('option', { value: '' }, '默认' + (models.sidecarDefaultReasoning ? '（' + models.sidecarDefaultReasoning + '）' : '')),
+            sidecarEfforts.map(function (effort) { return h('option', { key: effort.id, value: effort.id }, effort.name) }))) : null,
         h('div', { className: 'dw-muted', style: { marginTop: 8 } },
           '点击「确认生效」后立即切换主对话会话的模型（无需再去对话页面切换）' + (cfcEnabled ? '，并同步更新 VA-CfC 授权路由。' : '。')),
         h('div', { className: 'dw-setting' },

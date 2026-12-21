@@ -76,7 +76,10 @@ export async function resolvePrivateCallControls(
       reasoningEffort = options.inheritEffort;
     }
   } else if (preset && efforts.length) {
-    if (preset === 'off') {
+    const exact = efforts.find(e => e.id === preset);
+    if (exact) {
+      reasoningEffort = exact.id;
+    } else if (preset === 'off') {
       const off = efforts.find(e => /^(none|off|minimal|disabled)$/i.test(String(e.id)) || /^(none|off|minimal|disabled)$/i.test(e.name));
       reasoningEffort = (off ?? efforts[0])?.id;
     } else if (preset === 'least') {
@@ -87,9 +90,6 @@ export async function resolvePrivateCallControls(
       reasoningEffort = efforts[Math.floor((efforts.length - 1) / 2)]?.id;
     } else if (preset === 'high') {
       reasoningEffort = efforts[efforts.length - 1]?.id;
-    } else {
-      const exact = efforts.find(e => e.id === preset);
-      if (exact) reasoningEffort = exact.id;
     }
   }
 

@@ -9,6 +9,7 @@ import { LlmAdapter, type GenerateOptions, type LlmModelInfo, type LlmResolvedMo
 import { SessionId } from '@deepseek-ai/dsh-session';
 import { createWorldModels } from 'dsh-world-core/internal/console/models';
 import { consoleRoute, handleConsole, type ConsoleActions, type ConsoleSources } from 'dsh-world-core/internal/console/routes';
+import { resolvePrivateCallControls } from 'dsh-world-core/internal/cfc/privateOutput';
 import { Faults } from 'dsh-world-core/internal/faults';
 import { createWorldCfcController } from 'dsh-world-core/internal/senses/cfc/controller';
 import { createWorldSwitch } from 'dsh-world-core/internal/worldSwitch';
@@ -103,9 +104,14 @@ test('worldSwitch persists chatModel and 3-state sidecarModel (config default, e
   assert.equal(JSON.parse(readFileSync(join(dir, 'world.json'), 'utf8')).sidecarModel, null);
 
   following.setChatModel({ provider: 'google', model: 'gemini-4-helium' });
+  following.setSidecarReasoningEffort('off');
   const clearedEffort = createWorldSwitch(dir);
   assert.deepEqual(clearedEffort.chatModel(), { provider: 'google', model: 'gemini-4-helium' });
   assert.equal(clearedEffort.sidecarModel(), null);
+  assert.equal(clearedEffort.sidecarReasoningEffort(), 'off');
+
+  clearedEffort.setSidecarReasoningEffort(undefined);
+  assert.equal(createWorldSwitch(dir).sidecarReasoningEffort(), undefined);
 });
 
 test('/console/models route validates payload, enforces write protection, and dispatches normalized patches', async () => {
@@ -148,15 +154,16 @@ test('/console/models route validates payload, enforces write protection, and di
     sidecar: { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
   });
 
-  const res2 = await post({ sidecar: null });
+  const res2 = await post({ sidecar: null, sidecarReasoningEffort: 'off' });
   assert.equal(res2.status, 200);
+  assert.equal((await post({ sidecarReasoningEffort: '' })).status, 400);
   assert.deepEqual(received, [
     {
       chat: { provider: 'google', model: 'gemini-4-neon', reasoningEffort: 'high' },
       sidecar: { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
       auditCfcRoute: true,
     },
-    { sidecar: null },
+    { sidecar: null, sidecarReasoningEffort: 'off' },
   ]);
 
   // Verify consoleRoute rejects cross-site / missing header
@@ -203,7 +210,13 @@ test('createWorldModels switches live home session immediately, updates VA-CfC s
     'deepseek-official': {
       name: 'DeepSeek',
       models: [
-        { provider: 'deepseek-official', id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' },
+        {
+          provider: 'deepseek-official',
+          id: 'deepseek-v4-pro',
+          name: 'DeepSeek V4 Pro',
+          efforts: [{ id: 'off', name: 'Off' }, { id: 'low', name: 'Low' }, { id: 'high', name: 'High' }, { id: 'max', name: 'Max' }],
+          defaultEffort: 'high',
+        },
         { provider: 'deepseek-official', id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' },
       ],
     },
@@ -314,10 +327,30 @@ test('createWorldModels switches live home session immediately, updates VA-CfC s
   assert.deepEqual(cfcController.snapshot(true).sidecarRoute, { provider: 'google', model: 'gemini-3.5-flash-lite' });
   assert.equal(cfcController.snapshot(true).routeAudited, true);
 
+  // Setting sidecar reasoning effort updates world.json, snapshot, and VA-CfC backend reasoning
+  const effortRes = await models.apply({
+    sidecar: { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
+    sidecarReasoningEffort: 'off',
+  });
+  assert.equal(effortRes.sidecarReasoningEffort, 'off');
+  assert.equal(cfcController.snapshot(true).backend?.reasoning?.observe, 'off');
+  assert.equal(cfcController.snapshot(true).backend?.reasoning?.reflect, 'off');
+
+  // resolvePrivateCallControls prefers exact adapter effort id over heuristic index
+  const dsHigh = await resolvePrivateCallControls({
+    resolveModelInfo: (p, m) => ctx.llm.resolveModelInfo(p, m),
+  }, 'deepseek-official', 'deepseek-v4-pro', { preset: 'high' });
+  assert.equal(dsHigh.reasoningEffort, 'high');
+  const gemLow = await resolvePrivateCallControls({
+    resolveModelInfo: (p, m) => ctx.llm.resolveModelInfo(p, m),
+  }, 'google', 'gemini-4-helium', { preset: 'low' });
+  assert.equal(gemLow.reasoningEffort, 'low');
+
   // Switching sidecar to null explicitly follows the chat model (overriding configSidecarRoute)
-  const followResult = await models.apply({ sidecar: null });
+  const followResult = await models.apply({ sidecar: null, sidecarReasoningEffort: null });
   assert.equal(followResult.homeSwitched, false, 'sidecar-only update must not needlessly re-select home session');
   assert.equal(followResult.sidecar, null);
+  assert.equal(followResult.sidecarReasoningEffort, undefined);
   assert.equal(cfcController.snapshot(true).sidecarRoute, undefined);
   assert.equal(controllerCalls.length, 1);
 
@@ -370,12 +403,13 @@ test('ModelSettings console UI lets the user pick dialogue & background models a
     models: {
       chat: { provider: 'google', model: 'gemini-4-helium', reasoningEffort: 'medium', source: 'home' },
       sidecar: { provider: 'deepseek-official', model: 'deepseek-v4-pro', source: 'config' },
+      sidecarDefaultReasoning: 'low',
       sidecarSupported: true,
       homeSessionId: 'session-1',
       options: [
         { provider: 'google', providerName: 'Google Gemini', model: 'gemini-4-helium', name: 'Gemini 4 Helium', efforts: [{ id: 'low', name: 'low' }, { id: 'medium', name: 'medium' }, { id: 'high', name: 'high' }], defaultEffort: 'medium' },
         { provider: 'google', providerName: 'Google Gemini', model: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: [{ id: 'low', name: 'low' }, { id: 'high', name: 'high' }], defaultEffort: 'high' },
-        { provider: 'deepseek-official', providerName: 'DeepSeek', model: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' },
+        { provider: 'deepseek-official', providerName: 'DeepSeek', model: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', efforts: [{ id: 'off', name: 'off' }, { id: 'low', name: 'low' }, { id: 'high', name: 'high' }, { id: 'max', name: 'max' }], defaultEffort: 'high' },
       ],
     },
     cfc: { enabled: true },
@@ -385,13 +419,15 @@ test('ModelSettings console UI lets the user pick dialogue & background models a
   const findSelect = (label: string) => render().find(el => el.type === 'select' && el.props?.['aria-label'] === label);
   const findButton = (label: string) => render().find(el => el.type === 'button' && el.children[0] === label);
 
-  // Initially clean -> Confirm button is disabled
+  // Initially clean -> Confirm button is disabled, and 后台思考强度 dropdown is visible for DeepSeek V4 Pro
   assert.equal(findButton('确认生效')?.props?.disabled, true);
+  assert.ok(findSelect('后台思考强度'));
 
-  // Switch dialogue model to Gemini 4 Neon and background thinking model to "跟随对话模型" ('')
+  // Switch dialogue model to Gemini 4 Neon, background thinking model to "跟随对话模型" (''), and background effort to 'low'
   (findSelect('对话模型')!.props!.onChange as (e: { target: { value: string } }) => void)({ target: { value: JSON.stringify(['google', 'gemini-4-neon']) } });
   (findSelect('对话思考强度')!.props!.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'high' } });
   (findSelect('后台思考模型')!.props!.onChange as (e: { target: { value: string } }) => void)({ target: { value: '' } });
+  (findSelect('后台思考强度')!.props!.onChange as (e: { target: { value: string } }) => void)({ target: { value: 'low' } });
 
   assert.equal(findButton('确认生效')?.props?.disabled, false);
   (findButton('确认生效')!.props!.onClick as () => void)();
@@ -403,6 +439,7 @@ test('ModelSettings console UI lets the user pick dialogue & background models a
   assert.deepEqual(requests[0]!.body, {
     chat: { provider: 'google', model: 'gemini-4-neon', reasoningEffort: 'high' },
     sidecar: null,
+    sidecarReasoningEffort: 'low',
     auditCfcRoute: true,
   });
 });

@@ -543,12 +543,14 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
       if (words) life.contact?.sent('屋子里', words.text, event.time, words.proactive);
     }), 'dsh-world home contact');
 
+    const sidecarDefaultReasoning = cfcBackend.reasoning.observe ?? cfcBackend.reasoning.reflect;
     const worldModels = createWorldModels({
       ctx: lifeCtx,
       power,
       configSidecarRoute: config.cfc?.llm?.sidecarRoute?.provider && config.cfc?.llm?.sidecarRoute?.model
         ? { provider: config.cfc.llm.sidecarRoute.provider, model: config.cfc.llm.sidecarRoute.model }
         : undefined,
+      ...(sidecarDefaultReasoning ? { sidecarDefaultReasoning } : {}),
       sidecarSupported: cfcExperimental,
       homeSessionId: () => life?.snapshot().homeSessionId ?? storedHome(),
       isArchived: host.isArchived,
@@ -714,10 +716,14 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
           const provider = sidecar?.provider ?? live?.provider;
           const model = sidecar?.model ?? live?.model;
           if (!provider || !model || !cfcHost.supports(provider, model)) return;
+          const sidecarEffort = power.sidecarReasoningEffort();
+          const reasoningPreset = sidecarEffort
+            ? { ...cfcBackend.reasoning, observe: sidecarEffort, reflect: sidecarEffort }
+            : cfcBackend.reasoning;
           return {
             provider, model, sidecar, selfName: config.cfc?.selfName?.trim() || undefined,
             host: cfcHost, memory: memoryService,
-            reasoningPreset: cfcBackend.reasoning,
+            reasoningPreset,
             maxTokens: config.cfc?.llm?.maxTokens,
             allowed: () => life === runtime && power.running() && runtime.isHome(homeId) && inWorldSession(agent.session)
               && store.channelType(homeId) !== 'group' && agent.status === 'idle' && !hasRealQueuedInput(agent)

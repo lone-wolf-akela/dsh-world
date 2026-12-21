@@ -126,6 +126,10 @@ export function createWorldCfcController(deps: {
     const leg = isLegacyCustom() ? deps.legacyConfig : undefined;
     const cfg = deps.legacyConfig;
     const resolved = resolveCfcBackend(cfg);
+    const sidecarEffort = deps.power.sidecarReasoningEffort?.();
+    const reasoning = sidecarEffort
+      ? { ...resolved.reasoning, observe: sidecarEffort, reflect: sidecarEffort }
+      : resolved.reasoning;
     return {
       experimental,
       enabled: experimental && sw.enabled,
@@ -133,6 +137,7 @@ export function createWorldCfcController(deps: {
       audited: sw.audited,
       auditedRoutes: sw.auditedRoutes,
       ...resolved,
+      reasoning,
       observeContextTurns: cfg?.llm?.observeContextTurns,
       sidecarRoute: (() => {
         const storedSidecar = deps.power.sidecarModel?.();
@@ -320,7 +325,7 @@ export function createWorldCfcController(deps: {
       p.scorerType, p.engineType, p.calibration,
       sigWeightsDir, sigModelPath, sigPythonPath,
       p.observeOnly, p.moodPrompt, p.diagnosticLog, p.finalOnly, p.proactive, p.dream,
-      p.reasoning.proactive ?? '', p.unknownAckTimeoutMs,
+      p.reasoning.observe ?? '', p.reasoning.reflect ?? '', p.reasoning.proactive ?? '', p.unknownAckTimeoutMs,
       p.preserveProactiveTools, p.selfName ?? '', p.sidecarRoute?.provider ?? '', p.sidecarRoute?.model ?? '',
     ]);
     if (active && activeStarted && activeSignature === nextSignature) {
