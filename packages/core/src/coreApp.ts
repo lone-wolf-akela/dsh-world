@@ -789,6 +789,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
       turnPrompt: power.turnPrompt,
       update: () => updates?.status(upgradeTools(profile())),
       cfc: () => cfcController ? cfcController.snapshot(Boolean(life && power.running())) : null,
+      ...(cfcController ? { cfcHistory: range => cfcController.history(range, Boolean(life && power.running())) } : {}),
       ...(ext.snapshotExtras ?? {}),
       faults: () => [...faults.list(), ...(ext.extraFaults?.() ?? []), ...(memory?.faults() ?? []), ...memoryHealth()],
     });

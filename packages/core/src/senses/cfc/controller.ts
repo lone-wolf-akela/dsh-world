@@ -1,3 +1,4 @@
+import { createCfcHistory, type CfcHistoryRange, type CfcHistoryResponse } from '../../cfc/history.ts';
 import { createInlineAffectScorer, type InlineScoringScale } from '../../cfc/inlineScorer.ts';
 import { moodLabelZh } from '../../cfc/mood.ts';
 import { createLockedDshPrivateHost, type CfcPrivateHost, type ReasoningPreset } from '../../cfc/privateOutput.ts';
@@ -86,6 +87,7 @@ export function createWorldCfcController(deps: {
   onStateChange?(): void;
 }) {
   const experimental = deps.experimental ?? (deps.legacyConfig?.experimental !== false);
+  const historyStore = createCfcHistory(deps.worldDir);
   let active: WorldCfc | undefined;
   let activeHasRole = false;
   let activeSignature = '';
@@ -357,6 +359,7 @@ export function createWorldCfcController(deps: {
       selfName: p.selfName,
       sleepWindow, unknownAckTimeoutMs: p.unknownAckTimeoutMs,
       thresholds: { recall: p.recallThreshold, expression: p.expressionThreshold },
+      history: historyStore,
       alarm: deps.alarm,
       role: startRole,
       proactive: p.proactive && p.finalOnly && (!legacy || legacyHostOk) ? deps.proactive : undefined,
@@ -485,6 +488,11 @@ export function createWorldCfcController(deps: {
       return cleared;
     },
     reconcile,
+    history(range: CfcHistoryRange, running = lifeRunning): CfcHistoryResponse {
+      const clockSnap = running && active && activeStarted ? active.snapshot() : undefined;
+      const point = clockSnap && 'current' in clockSnap ? clockSnap.current : undefined;
+      return historyStore.query(range, Date.now(), point);
+    },
     proactiveChannel: () => effectivePolicy().proactiveChannel,
     features() {
       const p = effectivePolicy();

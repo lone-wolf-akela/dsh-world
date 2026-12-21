@@ -8,6 +8,7 @@ import type { ArchiveStore } from '../store.ts';
 import type { WorldConfig } from '../types.ts';
 import type { WorldNames } from '../worldPrompt.ts';
 import type { MemoryArchiveScope } from '../archiveSelection.ts';
+import type { CfcHistoryRange, CfcHistoryResponse } from '../cfc/history.ts';
 import type { ConsoleSources } from './routes.ts';
 import type { HomeApplyState } from './homeApply.ts';
 import type { PhotoStore } from '../life/photos.ts';
@@ -106,6 +107,8 @@ export interface SnapshotDeps {
   native?(): unknown;
   /** Local VA-CfC affect runtime and environment state. */
   cfc?(): unknown;
+  /** Numeric-only VA-CfC affect telemetry history. */
+  cfcHistory?(range: CfcHistoryRange): CfcHistoryResponse;
   /** The independent balcony WebSocket channel; null while it is off. */
   balcony?(): unknown;
   balconyPort?(): number;
@@ -184,6 +187,7 @@ export function consoleSources(deps: SnapshotDeps): ConsoleSources & { invalidat
     diaryDates: diary.datePage,
     photos: (limit, offset) => { if (!deps.photos) throw new Error('相册不可用'); return deps.photos().list(limit, offset); },
     photo: id => deps.photos?.().image(id),
+    ...(deps.cfcHistory ? { cfcHistory: (range: CfcHistoryRange) => deps.cfcHistory!(range) } : {}),
     ...(deps.longTerm ? { memoryFind: (input: Record<string, unknown>) => deps.longTerm!.find(input), memoryRead: (input: Record<string, unknown>) => deps.longTerm!.read(input) } : {}),
   };
 }

@@ -150,6 +150,13 @@ function worldConsole(react, worldId, createExtension) {
       '.dw-setting{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}.dw-setting input[type=text]{flex:1 1 120px;max-width:200px;min-width:0}',
       '.dw-setting select{flex:1 1 140px;max-width:100%;min-width:0}',
       '.dw-model-field{display:flex;flex-direction:column;gap:4px;margin-top:10px}.dw-model-field label{font-weight:600;font-size:12px}.dw-model-field select{width:100%;padding:5px 8px}',
+      '.dw-chart-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;margin-bottom:8px}',
+      '.dw-legend{display:flex;flex-wrap:wrap;gap:6px;align-items:center}',
+      '.dw-legend button{display:inline-flex;align-items:center;gap:5px;font:inherit;font-size:11.5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer;transition:opacity .15s}',
+      '.dw-legend button.off{opacity:.4}.dw-legend i{display:inline-block;width:8px;height:8px;border-radius:50%}',
+      '.dw-chart-readout{font-size:12px;font-variant-numeric:tabular-nums;min-height:20px;margin-bottom:6px;overflow-wrap:anywhere}',
+      '.dw-chart-svg{display:block;width:100%;height:auto;user-select:none;touch-action:none}',
+      '.dw-chart-title{font-size:11px;color:var(--soft);margin:6px 0 2px}',
       '.dw-block-limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr));gap:8px;margin-top:10px}.dw-block-limits label{display:grid;gap:4px;min-width:0}.dw-block-limits input{box-sizing:border-box;width:100%;min-width:0}',
       '.dw pre.dw-diary{white-space:pre-wrap;margin:10px 0 0;font-family:var(--serif)}',
       '.dw select{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:6px;padding:2px 6px}',
@@ -885,6 +892,182 @@ function worldConsole(react, worldId, createExtension) {
       if (!cfc.enabled) return '已关闭'
       return '已开启，世界启动后生效'
     }
+    var CFC_RANGES = [['4h', '4 小时'], ['24h', '24 小时'], ['7d', '7 天'], ['30d', '30 天']]
+    var CFC_KIND_LABEL = { chat: '对话', reflection: '自主思考', alarm: '闹钟', partner: '到达', start: '启动', stop: '停止', live: '此刻' }
+    var CFC_SERIES = [
+      { key: 'v', label: 'V 效价', color: '#c49a52' },
+      { key: 'a', label: 'A 唤醒度', color: '#c4553a' },
+      { key: 'r', label: '思考', color: '#4a7c9b' },
+      { key: 'e', label: '表达', color: '#5a8f69' },
+    ]
+    function CfcHistoryChart(props) {
+      var rangeState = useState('24h'), range = rangeState[0], setRange = rangeState[1]
+      var dataState = useState(null), data = dataState[0], setData = dataState[1]
+      var errState = useState(''), err = errState[0], setErr = errState[1]
+      var hiddenState = useState({}), hidden = hiddenState[0], setHidden = hiddenState[1]
+      var hoverState = useState(null), hoverIdx = hoverState[0], setHoverIdx = hoverState[1]
+      useEffect(function () {
+        var alive = true
+        api('cfc/history?range=' + encodeURIComponent(range)).then(function (res) {
+          if (alive) { setData(res); setErr('') }
+        }, function (e) {
+          if (alive) setErr(String((e && e.message) || e))
+        })
+        return function () { alive = false }
+      }, [range, props.tick])
+      function toggleSeries(key) {
+        setHidden(function (prev) {
+          var next = Object.assign({}, prev)
+          next[key] = !next[key]
+          return next
+        })
+      }
+      var points = list(data && data.points)
+      var fromMs = data ? Date.parse(data.from) : Date.now() - 86400000
+      var toMs = data ? Date.parse(data.to) : Date.now()
+      var spanMs = Math.max(1, toMs - fromMs)
+      var W = 640, PAD_L = 36, PAD_R = 14, PLOT_W = W - PAD_L - PAD_R
+      var TOP_H = 148, TOP_PT = 12, TOP_PB = 12, TOP_PLOT = TOP_H - TOP_PT - TOP_PB
+      var BOT_H = 136, BOT_PT = 12, BOT_PB = 24, BOT_PLOT = BOT_H - BOT_PT - BOT_PB
+      function xOf(t) { return PAD_L + Math.max(0, Math.min(1, (t - fromMs) / spanMs)) * PLOT_W }
+      function yVA(val) { return TOP_PT + (1 - (val + 1) / 2) * TOP_PLOT }
+      function yUrge(val) { return BOT_PT + (1 - Math.max(0, Math.min(1, val))) * BOT_PLOT }
+      function buildPath(field, yFn) {
+        var d = [], pen = false
+        for (var i = 0; i < points.length; i++) {
+          var val = points[i][field]
+          if (typeof val !== 'number' || !isFinite(val)) { pen = false; continue }
+          d.push((pen ? 'L' : 'M') + xOf(points[i].t).toFixed(1) + ',' + yFn(val).toFixed(1))
+          pen = true
+        }
+        return d.join(' ')
+      }
+      function tickLabel(ms) {
+        try {
+          var opts = range === '4h' || range === '24h'
+            ? { timeZone: props.zone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' }
+            : { timeZone: props.zone, month: 'numeric', day: 'numeric', hourCycle: 'h23', hour: '2-digit', minute: '2-digit' }
+          return new Date(ms).toLocaleString('zh-CN', opts)
+        } catch (e) { return '' }
+      }
+      function signed(n) {
+        return typeof n === 'number' && isFinite(n) ? (Math.abs(n) < 0.005 ? '+0.00' : (n > 0 ? '+' : '') + n.toFixed(2)) : '—'
+      }
+      function fmtUrge(n) { return typeof n === 'number' && isFinite(n) ? n.toFixed(3) : '—' }
+      function onMove(e) {
+        if (!points.length || !e || !e.currentTarget || !e.currentTarget.getBoundingClientRect) return
+        var rect = e.currentTarget.getBoundingClientRect()
+        if (!rect.width) return
+        var svgX = ((e.clientX - rect.left) / rect.width) * W
+        var ratio = Math.max(0, Math.min(1, (svgX - PAD_L) / PLOT_W))
+        var targetT = fromMs + ratio * spanMs
+        var best = 0, bestDist = Infinity
+        for (var i = 0; i < points.length; i++) {
+          var dist = Math.abs(points[i].t - targetT)
+          if (dist < bestDist) { bestDist = dist; best = i }
+        }
+        setHoverIdx(best)
+      }
+      var activeIdx = hoverIdx !== null && points[hoverIdx] ? hoverIdx : null
+      var activePt = activeIdx !== null ? points[activeIdx] : (points.length ? points[points.length - 1] : null)
+      var activeX = activeIdx !== null ? xOf(points[activeIdx].t) : null
+      var showDots = points.length > 0 && points.length <= 45
+      var hasUrgeData = points.some(function (pt) { return typeof pt.r === 'number' || typeof pt.e === 'number' })
+      var recallThr = props.cfc && typeof props.cfc.recallThreshold === 'number' ? props.cfc.recallThreshold : null
+      var exprThr = props.cfc && typeof props.cfc.expressionThreshold === 'number' ? props.cfc.expressionThreshold : null
+      var xTicks = [0, 0.25, 0.5, 0.75, 1].map(function (f) { return fromMs + f * spanMs })
+      var readout = activePt
+        ? local(activePt.ts, props.zone) + ' · ' + (activePt.mood || '—')
+          + (activePt.kind && CFC_KIND_LABEL[activePt.kind] ? '（' + CFC_KIND_LABEL[activePt.kind] + '）' : '')
+          + ' · V ' + signed(activePt.v) + ' · A ' + signed(activePt.a)
+          + ' · 思考 ' + fmtUrge(activePt.r) + ' · 表达 ' + fmtUrge(activePt.e)
+        : (data ? '该时间段内暂无采样点' : '读取情绪曲线中…')
+      return h(Card, { title: '情绪曲线' },
+        h('div', { className: 'dw-chart-head' },
+          h('div', { className: 'dw-seg', role: 'group', 'aria-label': '情绪曲线时间范围' }, CFC_RANGES.map(function (item) {
+            return h('button', {
+              key: item[0],
+              type: 'button',
+              className: range === item[0] ? 'on' : '',
+              onClick: function () { setRange(item[0]); setHoverIdx(null) },
+            }, item[1])
+          })),
+          h('div', { className: 'dw-legend' }, CFC_SERIES.map(function (s) {
+            return h('button', {
+              key: s.key,
+              type: 'button',
+              className: hidden[s.key] ? 'off' : '',
+              onClick: function () { toggleSeries(s.key) },
+            }, h('i', { style: { background: s.color } }), s.label)
+          }))),
+        err ? h('div', { className: 'dw-bad', role: 'alert' }, '读取曲线失败：' + err) : null,
+        h('div', { className: 'dw-chart-readout ' + (activeIdx !== null ? '' : 'dw-muted') },
+          readout, activeIdx === null && points.length ? ' · 共 ' + points.length + ' 点（悬停查看详情）' : ''),
+        points.length ? h('div', null,
+          h('div', { className: 'dw-chart-title' }, '效价 V / 唤醒度 A（-1 至 +1）'),
+          h('svg', {
+            className: 'dw-chart-svg',
+            viewBox: '0 0 ' + W + ' ' + TOP_H,
+            role: 'img',
+            'aria-label': '效价与唤醒度曲线图',
+            onMouseMove: onMove,
+            onMouseLeave: function () { setHoverIdx(null) },
+          },
+            [1, 0.5, 0, -0.5, -1].map(function (val) {
+              var y = yVA(val)
+              return h('g', { key: 'va-' + val },
+                h('line', { x1: PAD_L, x2: W - PAD_R, y1: y, y2: y, stroke: 'currentColor', strokeOpacity: val === 0 ? 0.25 : 0.1, strokeDasharray: val === 0 ? '3,3' : undefined }),
+                val === 1 || val === 0 || val === -1
+                  ? h('text', { x: PAD_L - 6, y: y + 3, textAnchor: 'end', fontSize: 10, fill: 'currentColor', opacity: 0.55 }, val > 0 ? '+1' : String(val))
+                  : null)
+            }),
+            !hidden.v ? h('path', { d: buildPath('v', yVA), fill: 'none', stroke: '#c49a52', strokeWidth: 2, strokeLinejoin: 'round', strokeLinecap: 'round' }) : null,
+            !hidden.a ? h('path', { d: buildPath('a', yVA), fill: 'none', stroke: '#c4553a', strokeWidth: 2, strokeLinejoin: 'round', strokeLinecap: 'round' }) : null,
+            showDots && !hidden.v ? points.map(function (pt, idx) {
+              return h('circle', { key: 'vd-' + idx, cx: xOf(pt.t), cy: yVA(pt.v), r: 2.3, fill: '#c49a52' })
+            }) : null,
+            showDots && !hidden.a ? points.map(function (pt, idx) {
+              return h('circle', { key: 'ad-' + idx, cx: xOf(pt.t), cy: yVA(pt.a), r: 2.3, fill: '#c4553a' })
+            }) : null,
+            activeX !== null ? h('line', { x1: activeX, x2: activeX, y1: TOP_PT, y2: TOP_H - TOP_PB, stroke: 'currentColor', strokeOpacity: 0.35, strokeDasharray: '2,2' }) : null,
+            activeX !== null && activePt && !hidden.v ? h('circle', { cx: activeX, cy: yVA(activePt.v), r: 4, fill: '#c49a52', stroke: '#fff', strokeWidth: 1.5 }) : null,
+            activeX !== null && activePt && !hidden.a ? h('circle', { cx: activeX, cy: yVA(activePt.a), r: 4, fill: '#c4553a', stroke: '#fff', strokeWidth: 1.5 }) : null),
+          h('div', { className: 'dw-chart-title' }, '思考 / 表达冲动（0 至 1，虚线为当前阈值）'),
+          h('svg', {
+            className: 'dw-chart-svg',
+            viewBox: '0 0 ' + W + ' ' + BOT_H,
+            role: 'img',
+            'aria-label': '思考与表达冲动曲线图',
+            onMouseMove: onMove,
+            onMouseLeave: function () { setHoverIdx(null) },
+          },
+            [1, 0.5, 0].map(function (val) {
+              var y = yUrge(val)
+              return h('g', { key: 'ug-' + val },
+                h('line', { x1: PAD_L, x2: W - PAD_R, y1: y, y2: y, stroke: 'currentColor', strokeOpacity: val === 0 ? 0.22 : 0.1 }),
+                h('text', { x: PAD_L - 6, y: y + 3, textAnchor: 'end', fontSize: 10, fill: 'currentColor', opacity: 0.55 }, val === 0 ? '0' : val.toFixed(1)))
+            }),
+            recallThr !== null && !hidden.r ? h('line', { x1: PAD_L, x2: W - PAD_R, y1: yUrge(recallThr), y2: yUrge(recallThr), stroke: '#4a7c9b', strokeOpacity: 0.45, strokeDasharray: '4,3' }) : null,
+            exprThr !== null && !hidden.e ? h('line', { x1: PAD_L, x2: W - PAD_R, y1: yUrge(exprThr), y2: yUrge(exprThr), stroke: '#5a8f69', strokeOpacity: 0.45, strokeDasharray: '4,3' }) : null,
+            !hidden.r ? h('path', { d: buildPath('r', yUrge), fill: 'none', stroke: '#4a7c9b', strokeWidth: 2, strokeLinejoin: 'round', strokeLinecap: 'round' }) : null,
+            !hidden.e ? h('path', { d: buildPath('e', yUrge), fill: 'none', stroke: '#5a8f69', strokeWidth: 2, strokeLinejoin: 'round', strokeLinecap: 'round' }) : null,
+            showDots && !hidden.r ? points.map(function (pt, idx) {
+              return typeof pt.r === 'number' ? h('circle', { key: 'rd-' + idx, cx: xOf(pt.t), cy: yUrge(pt.r), r: 2.3, fill: '#4a7c9b' }) : null
+            }) : null,
+            showDots && !hidden.e ? points.map(function (pt, idx) {
+              return typeof pt.e === 'number' ? h('circle', { key: 'ed-' + idx, cx: xOf(pt.t), cy: yUrge(pt.e), r: 2.3, fill: '#5a8f69' }) : null
+            }) : null,
+            xTicks.map(function (ms, idx) {
+              var x = xOf(ms)
+              var anchor = idx === 0 ? 'start' : idx === xTicks.length - 1 ? 'end' : 'middle'
+              return h('text', { key: 'xt-' + idx, x: x, y: BOT_H - 6, textAnchor: anchor, fontSize: 10, fill: 'currentColor', opacity: 0.55 }, tickLabel(ms))
+            }),
+            activeX !== null ? h('line', { x1: activeX, x2: activeX, y1: BOT_PT, y2: BOT_H - BOT_PB, stroke: 'currentColor', strokeOpacity: 0.35, strokeDasharray: '2,2' }) : null,
+            activeX !== null && activePt && !hidden.r && typeof activePt.r === 'number' ? h('circle', { cx: activeX, cy: yUrge(activePt.r), r: 4, fill: '#4a7c9b', stroke: '#fff', strokeWidth: 1.5 }) : null,
+            activeX !== null && activePt && !hidden.e && typeof activePt.e === 'number' ? h('circle', { cx: activeX, cy: yUrge(activePt.e), r: 4, fill: '#5a8f69', stroke: '#fff', strokeWidth: 1.5 }) : null)) : null,
+        data && (data.hasLegacyBackfill || !hasUrgeData) ? h('div', { className: 'dw-muted', style: { marginTop: 6, fontSize: 11.5 } },
+          '早期历史点位来自事件记录（仅含 V / A）；思考与表达的连续曲线已开启每 5 分钟及事件节点自动采样，运行后将逐步补齐。') : null)
+    }
     function VaCfc(props) {
       var cfc = props.cfc
       var busyState = useState(false), busy = busyState[0], setBusy = busyState[1]
@@ -992,6 +1175,7 @@ function worldConsole(react, worldId, createExtension) {
             h('span', { className: 'dw-muted' }, '当前有 ' + quarantined + ' 条待核实未知投递回执已隔离（不影响正常对话，到期自动归档）。'),
             h('button', { className: 'dw-btn', disabled: busy, onClick: clearQuarantine }, '立即归档未知回执')) : null,
           h(Status, { msg: msg })),
+        h(CfcHistoryChart, { cfc: cfc, zone: props.zone, tick: props.tick }),
         h(Card, { title: isInline ? '情绪动力学权重（无需 Python）' : '本地向量与 Python 环境' },
           KV([['共享目录', env.sharedDir || '—'], ['当前状态', cfcStatusText(cfc)]]),
           isInline ? h('div', { className: 'dw-muted', style: { marginTop: 4 } }, '大模型评分仅需下载 VA-CfC 动力学权重与夜训回放基线，不安装 Python、PyTorch 或本地向量模型。') : null,
@@ -1346,7 +1530,7 @@ function worldConsole(react, worldId, createExtension) {
         activeTab === 'records' ? h(Records, { snap: snap, tick: props.tick }) : null,
         activeTab === 'archive' ? h(MemorySearch, { zone: snap.timeZone }) : null,
         activeTab === 'photos' ? h(PhotoAlbum, { tick: props.tick, zone: snap.timeZone }) : null,
-        activeTab === 'cfc' && snap.cfc ? h(VaCfc, { cfc: snap.cfc, running: running, refresh: props.refresh }) : null,
+        activeTab === 'cfc' && snap.cfc ? h(VaCfc, { cfc: snap.cfc, running: running, zone: snap.timeZone, tick: props.tick, refresh: props.refresh }) : null,
         ext && typeof ext.renderTab === 'function' ? ext.renderTab(activeTab, { snap: snap, name: name, running: running, tick: props.tick, refresh: props.refresh }) : null)
     }
 
@@ -1391,7 +1575,7 @@ function worldConsole(react, worldId, createExtension) {
     }
 
 
-    var coreTest = { UpdateNotice: UpdateNotice, Budget: Budget, Health: Health, VaCfc: VaCfc, Memory: Memory, SessionPreset: SessionPreset, MemorySearch: MemorySearch, latest: latest, searchMemory: searchMemory, memoryQuery: memoryQuery, WorkspacePermission: WorkspacePermission, ModelSettings: ModelSettings, CompactAfterReview: CompactAfterReview, Schedule: Schedule, HomeApply: HomeApply, PhotoAlbum: PhotoAlbum, Activity: Activity, Diary: Diary, View: View, Overview: Overview, PersonaEditor: PersonaEditor, PromptEditor: PromptEditor, loadSnapshot: loadSnapshot, renderPersona: renderPersona, dayStartIso: dayStartIso }
+    var coreTest = { UpdateNotice: UpdateNotice, Budget: Budget, Health: Health, VaCfc: VaCfc, CfcHistoryChart: CfcHistoryChart, Memory: Memory, SessionPreset: SessionPreset, MemorySearch: MemorySearch, latest: latest, searchMemory: searchMemory, memoryQuery: memoryQuery, WorkspacePermission: WorkspacePermission, ModelSettings: ModelSettings, CompactAfterReview: CompactAfterReview, Schedule: Schedule, HomeApply: HomeApply, PhotoAlbum: PhotoAlbum, Activity: Activity, Diary: Diary, View: View, Overview: Overview, PersonaEditor: PersonaEditor, PromptEditor: PromptEditor, loadSnapshot: loadSnapshot, renderPersona: renderPersona, dayStartIso: dayStartIso }
     return { Console: Console, test: ext && ext.test ? Object.assign({}, coreTest, ext.test) : coreTest }
   }
 

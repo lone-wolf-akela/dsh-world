@@ -13,6 +13,7 @@ import { createCfcDream, type DreamState, type DreamEvidence, type DreamFeedback
 import { validDreamVersion } from './dreamTrainer.ts';
 import { acquireSharedQwenEmbedding, type QwenEmbedding } from './embedding.ts';
 import { validCfcThreshold, type AffectEventV3, type CfcThresholds } from './engine.ts';
+import { createCfcHistory } from './history.ts';
 import { previewContract, observationText, buildObservePromptText, type InlineAffectScorer, type RecentPrivateTurn } from './inlineScorer.ts';
 import { createWorldClock, type ActivePoint, type Checkpoint, type Point } from './lifecycle.ts';
 import { reflect, type ReflectionRoom } from './reflection.ts';
@@ -72,6 +73,7 @@ interface Options {
   clue?(id: string): string | undefined;
   proof?(route: DeliveryRoute): Pick<DeliveryAck, 'status' | 'ts'> | undefined;
   thresholds?: CfcThresholds;
+  history?: ReturnType<typeof createCfcHistory>;
   fault(code: CfcFaultSlot): void;
   healthy?(slot?: CfcFaultSlot): void;
 }
@@ -120,6 +122,7 @@ function readState(file: string): Stored | Checkpoint | undefined {
 
 export function createWorldCfc(options: Options) {
   const file = join(options.worldDir, 'cfc', 'state.json');
+  const history = options.history ?? createCfcHistory(options.worldDir);
   const currentTime = options.now ?? (() => new Date());
   const now = () => formatLocalTime(currentTime(), options.timeZone);
   let run: ReturnType<typeof startRun> | undefined;
@@ -236,6 +239,7 @@ export function createWorldCfc(options: Options) {
         start: (point, signal) => { void think(point, signal); },
       } : undefined,
       observe(point, signal) {
+        history.record(point, 'tick', false);
         if (dream) void dream.tick(signal, point.ts, point.blocked_by === 'sleep_window');
         if (Date.parse(point.ts) - lastProofCheck >= 5000) {
           lastProofCheck = Date.parse(point.ts);
@@ -254,6 +258,8 @@ export function createWorldCfc(options: Options) {
       },
     });
     const owner = clock.start();
+    history.compactIfLarge(currentTime().getTime());
+    try { history.record(clock.snapshot().current, 'start', true); } catch { /* non-fatal */ }
     // Quarantine the old route until the host can prove its old history. Never retry on startup.
     try {
       awaitingProof = ledger.recover();
@@ -426,6 +432,7 @@ export function createWorldCfc(options: Options) {
             if (!ledger.recordObservation(owner, expectsReply ? ts : undefined, () => clock.event(owner, event))) return;
           }
           const after = clock.snapshot().afterEvent;
+          history.record(after, input.kind, true);
           logInnerVoice?.({
             ts, recordedAt, kind: input.kind, stage: 'committed', provider, model, innerVoice,
             sourceSessionId: input.sourceSessionId, turnId: input.turnId,
@@ -484,6 +491,7 @@ export function createWorldCfc(options: Options) {
         if (!clock.reflect(signal, { type: 'reflected', ts: sample.ts, clue_id: result.ref, ...pulse },
           { summary: result.summary, memoryRefs: result.memoryRefs })) return;
         const after = clock.snapshot().afterEvent;
+        history.record(after, 'reflection', true);
         logInnerVoice?.({
           ts: sample.ts, triggeredAt: point.ts, recordedAt, kind: 'reflection', stage: 'committed',
           provider: room.sidecar?.provider || room.provider, model: room.sidecar?.model || room.model,
@@ -679,12 +687,21 @@ export function createWorldCfc(options: Options) {
     stop() {
       const current = run;
       run = undefined;
-      try { current?.clock.stop(); } catch { options.fault('stop'); }
+      try {
+        current?.clock.stop();
+        history.record(current?.clock.snapshot().current, 'stop', true);
+      } catch { options.fault('stop'); }
       finally { if (current?.role) current.role.close(); if (current?.native) current.native.clear(); }
     },
     partnerArrived(busy = false) {
       run?.interrupt();
-      try { if (run) return run.ledger.partnerArrived(run.owner, () => run!.clock.partnerArrived(run!.owner, busy)); }
+      try {
+        if (run) {
+          const accepted = run.ledger.partnerArrived(run.owner, () => run!.clock.partnerArrived(run!.owner, busy));
+          if (accepted) history.record(run.clock.snapshot().current, 'partner', true);
+          return accepted;
+        }
+      }
       catch { options.fault('event'); }
       return false;
     },

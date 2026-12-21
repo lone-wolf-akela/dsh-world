@@ -1,4 +1,5 @@
 import type { DreamFeedback } from '../cfc/dream.ts';
+import { validCfcHistoryRange, type CfcHistoryRange, type CfcHistoryResponse } from '../cfc/history.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { jsonObject, knownHost, readBody, sendJson, type JsonResult } from '../http.ts';
 import { LEGACY_PERSONA_IDENTITY, PERSONA_LAYERS, type Persona } from '../persona.ts';
@@ -34,6 +35,8 @@ export interface ConsoleSources {
   /** The same lookups the memory tools make; they check the query themselves. */
   memoryFind?(input: Record<string, unknown>): Promise<MemoryPage>;
   memoryRead?(input: Record<string, unknown>): Promise<MemoryContent>;
+  /** Numeric-only VA-CfC affect telemetry curve (no private inner-voice text). */
+  cfcHistory?(range: CfcHistoryRange): CfcHistoryResponse;
 }
 export interface ModelSettingsPatch {
   chat?: ModelRouteSelection;
@@ -421,6 +424,12 @@ export async function handleConsole(prefix: string, sources: ConsoleSources, act
     case '/console/snapshot': return ok(await sources.snapshot());
     case '/console/cfc/feedback': return actions.cfcFeedbackTargets && (!actions.cfcActive || actions.cfcActive().dream)
       ? ok({ deliveries: actions.cfcFeedbackTargets() }) : { status: 404, body: { error: 'CfC 夜训未开启' } };
+    case '/console/cfc/history': {
+      if (!sources.cfcHistory) return { status: 404, body: { error: 'VA-CfC 历史曲线不可用' } };
+      const range = url.searchParams.get('range') ?? '24h';
+      if (!validCfcHistoryRange(range)) return bad('时间范围仅支持 4h、24h、7d、30d');
+      return ok(sources.cfcHistory(range));
+    }
     case '/console/cottage-view': return sources.cottageView ? ok(sources.cottageView()) : { status: 404, body: { error: '小屋不可用' } };
     case '/console/activity': return ok(sources.activity(url.searchParams.get('day') ?? '', url.searchParams.get('outside') === '1'));
     case '/console/diary': {
