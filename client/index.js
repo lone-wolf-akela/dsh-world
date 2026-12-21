@@ -149,6 +149,7 @@ function worldConsole(react, worldId, createExtension) {
       '.dw-hit{padding:10px 0;border-top:1px solid var(--line);min-width:0}.dw-hit .dw-diary{max-height:320px;overflow:auto}',
       '.dw-setting{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}.dw-setting input[type=text]{flex:1 1 120px;max-width:200px;min-width:0}',
       '.dw-setting select{flex:1 1 140px;max-width:100%;min-width:0}',
+      '.dw-model-field{display:flex;flex-direction:column;gap:4px;margin-top:10px}.dw-model-field label{font-weight:600;font-size:12px}.dw-model-field select{width:100%;padding:5px 8px}',
       '.dw-block-limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr));gap:8px;margin-top:10px}.dw-block-limits label{display:grid;gap:4px;min-width:0}.dw-block-limits input{box-sizing:border-box;width:100%;min-width:0}',
       '.dw pre.dw-diary{white-space:pre-wrap;margin:10px 0 0;font-family:var(--serif)}',
       '.dw select{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:6px;padding:2px 6px}',
@@ -599,6 +600,191 @@ function worldConsole(react, worldId, createExtension) {
         selected && selected.description ? h('div', { className: 'dw-muted' }, selected.description) : null,
         h(Status, { msg: msg }))
     }
+    function encodeModelKey(provider, model) {
+      return provider && model ? JSON.stringify([provider, model]) : ''
+    }
+    function decodeModelKey(key) {
+      if (!key) return null
+      try {
+        var parsed = JSON.parse(key)
+        if (Array.isArray(parsed) && typeof parsed[0] === 'string' && typeof parsed[1] === 'string' && parsed[0] && parsed[1]) {
+          return { provider: parsed[0], model: parsed[1] }
+        }
+      } catch (e) {}
+      return null
+    }
+    function ModelSettings(props) {
+      var models = props.models
+      var options = list(models && models.options)
+      var savedChat = models && models.chat ? encodeModelKey(models.chat.provider, models.chat.model) : ''
+      var savedEffort = models && models.chat && models.chat.reasoningEffort ? String(models.chat.reasoningEffort) : ''
+      var savedSidecar = models && models.sidecar ? encodeModelKey(models.sidecar.provider, models.sidecar.model) : ''
+      var savedKey = savedChat + '|' + savedEffort + '|' + savedSidecar
+      var state = useState(function () {
+        var initial = { chat: savedChat, effort: savedEffort, sidecar: savedSidecar }
+        return { saved: initial, draft: Object.assign({}, initial) }
+      }), selection = state[0], setSelection = state[1]
+      var busyState = useState(false), busy = busyState[0], setBusy = busyState[1]
+      var msgState = useState(''), msg = msgState[0], setMsg = msgState[1]
+      useEffect(function () {
+        var nextSaved = { chat: savedChat, effort: savedEffort, sidecar: savedSidecar }
+        setSelection(function (current) {
+          var prevSaved = current.saved
+          if (prevSaved.chat === nextSaved.chat && prevSaved.effort === nextSaved.effort && prevSaved.sidecar === nextSaved.sidecar) return current
+          var untouched = current.draft.chat === prevSaved.chat && current.draft.effort === prevSaved.effort && current.draft.sidecar === prevSaved.sidecar
+          return { saved: nextSaved, draft: untouched ? Object.assign({}, nextSaved) : current.draft }
+        })
+      }, [savedKey])
+      if (!models) return null
+      var draft = selection.draft
+      function findOption(key) {
+        var route = decodeModelKey(key)
+        if (!route) return null
+        return options.find(function (opt) { return opt.provider === route.provider && opt.model === route.model }) || null
+      }
+      function routeLabel(key, emptyLabel) {
+        if (!key) return emptyLabel || '—'
+        var opt = findOption(key)
+        if (opt) return opt.providerName + ' · ' + opt.name
+        var route = decodeModelKey(key)
+        return route ? route.provider + ' / ' + route.model : key
+      }
+      function buildGroups(extraKeys) {
+        var groups = [], byProvider = {}
+        options.forEach(function (opt) {
+          if (!byProvider[opt.provider]) {
+            byProvider[opt.provider] = { provider: opt.provider, providerName: opt.providerName || opt.provider, items: [] }
+            groups.push(byProvider[opt.provider])
+          }
+          byProvider[opt.provider].items.push(opt)
+        })
+        extraKeys.forEach(function (key) {
+          var route = decodeModelKey(key)
+          if (!route) return
+          if (options.some(function (opt) { return opt.provider === route.provider && opt.model === route.model })) return
+          if (!byProvider[route.provider]) {
+            byProvider[route.provider] = { provider: route.provider, providerName: route.provider, items: [] }
+            groups.push(byProvider[route.provider])
+          }
+          if (!byProvider[route.provider].items.some(function (opt) { return opt.model === route.model })) {
+            byProvider[route.provider].items.push({ provider: route.provider, providerName: route.provider, model: route.model, name: route.model + '（当前）' })
+          }
+        })
+        return groups
+      }
+      var chatGroups = buildGroups([savedChat, draft.chat])
+      var sidecarGroups = buildGroups([savedSidecar, draft.sidecar])
+      var selectedChatOpt = findOption(draft.chat)
+      var efforts = list(selectedChatOpt && selectedChatOpt.efforts)
+      var chatChanged = draft.chat !== selection.saved.chat || draft.effort !== selection.saved.effort
+      var sidecarChanged = Boolean(models.sidecarSupported) && draft.sidecar !== selection.saved.sidecar
+      var dirty = chatChanged || sidecarChanged
+      var cfcEnabled = Boolean(props.cfc && props.cfc.enabled)
+      function onChatChange(nextKey) {
+        var nextOpt = findOption(nextKey)
+        var nextEfforts = list(nextOpt && nextOpt.efforts)
+        var keepEffort = draft.effort && nextEfforts.some(function (e) { return e.id === draft.effort }) ? draft.effort : ''
+        setSelection({ saved: selection.saved, draft: Object.assign({}, draft, { chat: nextKey, effort: keepEffort }) })
+        setMsg('')
+      }
+      function onEffortChange(nextEffort) {
+        setSelection({ saved: selection.saved, draft: Object.assign({}, draft, { effort: nextEffort }) })
+        setMsg('')
+      }
+      function onSidecarChange(nextKey) {
+        setSelection({ saved: selection.saved, draft: Object.assign({}, draft, { sidecar: nextKey }) })
+        setMsg('')
+      }
+      function resetDraft() {
+        setSelection({ saved: selection.saved, draft: Object.assign({}, selection.saved) })
+        setMsg('')
+      }
+      function confirm() {
+        if (busy || !dirty) return
+        var payload = {}
+        if (chatChanged) {
+          var chatRoute = decodeModelKey(draft.chat)
+          if (!chatRoute) { setMsg('请先选择对话模型'); return }
+          payload.chat = Object.assign({}, chatRoute, draft.effort ? { reasoningEffort: draft.effort } : {})
+          if (cfcEnabled) payload.auditCfcRoute = true
+        }
+        if (sidecarChanged) {
+          payload.sidecar = draft.sidecar ? decodeModelKey(draft.sidecar) : null
+        }
+        setBusy(true); setMsg('')
+        post('models', payload).then(function (res) {
+          var nextSaved = Object.assign({}, draft)
+          setSelection({ saved: nextSaved, draft: Object.assign({}, nextSaved) })
+          var chatName = routeLabel(draft.chat) + (draft.effort ? ' (' + draft.effort + ')' : '')
+          var sidecarName = routeLabel(draft.sidecar, '跟随对话模型')
+          if (chatChanged && sidecarChanged) {
+            setMsg(res && res.homeSwitched
+              ? '已生效：主对话会话已切换为 ' + chatName + '，后台思考模型为 ' + sidecarName + '。'
+              : '已保存对话模型（' + chatName + '）与后台思考模型（' + sidecarName + '），家会话打开后自动生效。')
+          } else if (chatChanged) {
+            setMsg(res && res.homeSwitched
+              ? '已生效：主对话会话已切换为 ' + chatName + '。'
+              : '已保存对话模型（' + chatName + '），家会话打开后自动生效。')
+          } else {
+            setMsg('已生效：后台思考模型已更新为 ' + sidecarName + '。')
+          }
+          if (props.onSaved) props.onSaved()
+        }, failedTo(setMsg)).then(function () { setBusy(false) })
+      }
+      function renderOptionGroups(groups) {
+        return groups.map(function (group) {
+          return h('optgroup', { key: group.provider, label: group.providerName }, group.items.map(function (item) {
+            var val = encodeModelKey(item.provider, item.model)
+            return h('option', { key: val, value: val }, item.name)
+          }))
+        })
+      }
+      return h(Card, { title: '模型设置', delay: 90 },
+        KV([
+          ['当前对话模型', routeLabel(selection.saved.chat) + (selection.saved.effort ? ' · ' + selection.saved.effort : '')],
+          models.sidecarSupported ? ['后台思考模型', routeLabel(selection.saved.sidecar, '跟随对话模型')] : null,
+        ]),
+        h('div', { className: 'dw-model-field' },
+          h('label', { htmlFor: 'dw-chat-model-' + worldId }, '对话模型'),
+          h('select', {
+            id: 'dw-chat-model-' + worldId,
+            'aria-label': '对话模型',
+            value: draft.chat,
+            disabled: busy || !chatGroups.length,
+            onChange: function (e) { onChatChange(e.target.value) },
+          },
+            !draft.chat ? h('option', { value: '' }, '请选择对话模型') : null,
+            renderOptionGroups(chatGroups))),
+        efforts.length ? h('div', { className: 'dw-model-field' },
+          h('label', { htmlFor: 'dw-chat-effort-' + worldId }, '对话思考强度'),
+          h('select', {
+            id: 'dw-chat-effort-' + worldId,
+            'aria-label': '对话思考强度',
+            value: draft.effort,
+            disabled: busy,
+            onChange: function (e) { onEffortChange(e.target.value) },
+          },
+            h('option', { value: '' }, '默认' + (selectedChatOpt && selectedChatOpt.defaultEffort ? '（' + selectedChatOpt.defaultEffort + '）' : '')),
+            efforts.map(function (effort) { return h('option', { key: effort.id, value: effort.id }, effort.name) }))) : null,
+        models.sidecarSupported ? h('div', { className: 'dw-model-field' },
+          h('label', { htmlFor: 'dw-sidecar-model-' + worldId }, '后台思考模型'),
+          h('select', {
+            id: 'dw-sidecar-model-' + worldId,
+            'aria-label': '后台思考模型',
+            value: draft.sidecar,
+            disabled: busy,
+            onChange: function (e) { onSidecarChange(e.target.value) },
+          },
+            h('option', { value: '' }, '跟随对话模型'),
+            renderOptionGroups(sidecarGroups)),
+          h('div', { className: 'dw-muted' }, '用于 VA-CfC 后台感受预览、回复后观察与自主思考。')) : null,
+        h('div', { className: 'dw-muted', style: { marginTop: 8 } },
+          '点击「确认生效」后立即切换主对话会话的模型（无需再去对话页面切换）' + (cfcEnabled ? '，并同步更新 VA-CfC 授权路由。' : '。')),
+        h('div', { className: 'dw-setting' },
+          h('button', { className: 'dw-btn primary', disabled: busy || !dirty || (chatChanged && !draft.chat), onClick: confirm }, busy ? '生效中…' : '确认生效'),
+          dirty ? h('button', { className: 'dw-btn', disabled: busy, onClick: resetDraft }, '重置') : null),
+        h(Status, { msg: msg }))
+    }
     /** 回顾之后是否自动应用她改过的「我」：开关即存，不需要再点保存。 */
     function CompactAfterReview(props) {
       var msgState = useState(''), msg = msgState[0], setMsg = msgState[1]
@@ -758,6 +944,7 @@ function worldConsole(react, worldId, createExtension) {
           h('div', { className: 'dw-muted' }, '开启后启用连续时间心境推演、私有内心 OS、主动表达与夜训。'
             + ' 当前组合：' + scorerLabel + ' + ' + engineLabel + '。'
             + (cfc.route && cfc.route.provider && cfc.route.model ? ' 绑定路由：' + cfc.route.provider + ' / ' + cfc.route.model + '（切换模型需重新确认）。' : '')
+            + (cfc.sidecarRoute && cfc.sidecarRoute.provider && cfc.sidecarRoute.model ? ' 后台思考模型：' + cfc.sidecarRoute.provider + ' / ' + cfc.sidecarRoute.model + '。' : '')
             + previewNote
             + reasoningNote),
           h('label', { style: { display: 'flex', gap: 8, alignItems: 'flex-start', marginTop: 10 } },
@@ -907,6 +1094,7 @@ function worldConsole(react, worldId, createExtension) {
             })) : h('span', { className: 'dw-muted' }, '今天没有预定安排')) : '—'],
           ]))) : null,
         h('div', { className: 'dw-grid' },
+          snap.models ? h(ModelSettings, { models: snap.models, cfc: snap.cfc, onSaved: props.refresh }) : null,
           h(Health, { faults: snap.health, listen: snap.modules && snap.modules.listen, cfc: snap.cfc, running: snap.running, onSaved: props.refresh }),
           h(Budget, { budget: snap.budget, zone: zone, onSaved: props.refresh }),
           h(Memory, { mem: mem, onSaved: props.refresh }),
@@ -1174,7 +1362,7 @@ function worldConsole(react, worldId, createExtension) {
     }
 
 
-    var coreTest = { UpdateNotice: UpdateNotice, Budget: Budget, Health: Health, VaCfc: VaCfc, Memory: Memory, SessionPreset: SessionPreset, MemorySearch: MemorySearch, latest: latest, searchMemory: searchMemory, memoryQuery: memoryQuery, dayStartIso: dayStartIso, WorkspacePermission: WorkspacePermission, CompactAfterReview: CompactAfterReview, Schedule: Schedule, HomeApply: HomeApply, PhotoAlbum: PhotoAlbum, Activity: Activity, Diary: Diary, View: View, Overview: Overview, PersonaEditor: PersonaEditor, PromptEditor: PromptEditor, loadSnapshot: loadSnapshot, renderPersona: renderPersona }
+    var coreTest = { UpdateNotice: UpdateNotice, Budget: Budget, Health: Health, VaCfc: VaCfc, Memory: Memory, SessionPreset: SessionPreset, MemorySearch: MemorySearch, latest: latest, searchMemory: searchMemory, memoryQuery: memoryQuery, WorkspacePermission: WorkspacePermission, ModelSettings: ModelSettings, CompactAfterReview: CompactAfterReview, Schedule: Schedule, HomeApply: HomeApply, PhotoAlbum: PhotoAlbum, Activity: Activity, Diary: Diary, View: View, Overview: Overview, PersonaEditor: PersonaEditor, PromptEditor: PromptEditor, loadSnapshot: loadSnapshot, renderPersona: renderPersona, dayStartIso: dayStartIso }
     return { Console: Console, test: ext && ext.test ? Object.assign({}, coreTest, ext.test) : coreTest }
   }
 

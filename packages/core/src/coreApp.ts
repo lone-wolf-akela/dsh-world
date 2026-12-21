@@ -15,6 +15,7 @@ import type { createWorldCfc } from './cfc/world.ts';
 import { compactionPresetOverride, hasAgentPresets, repairCopiedPresets, restoreCompactionPreset, swapCompactionOnce, type ConfigEditor } from './compactionSwap.ts';
 import { compactionFor, createHomeApply } from './console/homeApply.ts';
 import { privateMemoryAccess, type MemoryAccess } from './console/memoryAccess.ts';
+import { createWorldModels } from './console/models.ts';
 import { consoleRoute, type ConsoleActions, type ExtraConsoleRoute } from './console/routes.ts';
 import { consoleSources, type SnapshotDeps } from './console/snapshot.ts';
 import { createUpdateCheck, upgradeTools } from './console/updates.ts';
@@ -313,12 +314,41 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
   let disposed = false;
 
   const cfcExperimental = config.cfc?.experimental !== false;
-  const resolveAgentRoute = (agent?: Agent): { provider?: string; model?: string } | undefined => {
+  const resolveAgentRoute = (agent?: Agent): { provider: string; model: string; reasoningEffort?: string } | undefined => {
     if (!agent) return undefined;
+    const selected = agent.model?.current?.();
+    if (selected?.provider && selected.model) {
+      return {
+        provider: selected.provider,
+        model: selected.model,
+        ...(selected.reasoningEffort ? { reasoningEffort: String(selected.reasoningEffort) } : {}),
+      };
+    }
     const headerCfg = agent.session.requestHeader()?.config;
-    if (headerCfg?.provider && headerCfg.model) return { provider: headerCfg.provider, model: headerCfg.model };
-    if (agent.options?.provider && agent.options?.model) return { provider: agent.options.provider, model: agent.options.model };
+    if (headerCfg?.provider && headerCfg.model) {
+      return {
+        provider: headerCfg.provider,
+        model: headerCfg.model,
+        ...(headerCfg.reasoningEffort ? { reasoningEffort: String(headerCfg.reasoningEffort) } : {}),
+      };
+    }
+    if (agent.options?.provider && agent.options?.model) {
+      return {
+        provider: agent.options.provider,
+        model: agent.options.model,
+        ...(agent.options.reasoningEffort ? { reasoningEffort: String(agent.options.reasoningEffort) } : {}),
+      };
+    }
     return undefined;
+  };
+  const resolveSidecarRoute = (): { provider: string; model: string } | undefined => {
+    const storedSidecar = power.sidecarModel();
+    if (storedSidecar === null) return undefined;
+    if (storedSidecar) return { provider: storedSidecar.provider, model: storedSidecar.model };
+    const configured = config.cfc?.llm?.sidecarRoute;
+    return configured?.provider && configured?.model
+      ? { provider: configured.provider, model: configured.model }
+      : undefined;
   };
   const deriveSleepWindow = (): [string, string] => {
     const configuredSw = config.cfc?.policy?.sleepWindow;
@@ -503,10 +533,41 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
     }), 'dsh-world partner input');
 
     lifeCtx.effect(() => lifeCtx.on('session/event', (session, event) => {
+      if (event.type === 'model/selection' && isHome(session.id)) {
+        cfcController?.reconcile(Boolean(life && power.running()));
+        invalidateConsole?.();
+        return;
+      }
       if (event.type !== 'turn/end' || event.data.reason.kind !== 'completed' || !life?.isHome(session.id) || !inWorldSession(session)) return;
       const words = roomTurnMessage(session);
       if (words) life.contact?.sent('屋子里', words.text, event.time, words.proactive);
     }), 'dsh-world home contact');
+
+    const worldModels = createWorldModels({
+      ctx: lifeCtx,
+      power,
+      configSidecarRoute: config.cfc?.llm?.sidecarRoute?.provider && config.cfc?.llm?.sidecarRoute?.model
+        ? { provider: config.cfc.llm.sidecarRoute.provider, model: config.cfc.llm.sidecarRoute.model }
+        : undefined,
+      sidecarSupported: cfcExperimental,
+      homeSessionId: () => life?.snapshot().homeSessionId ?? storedHome(),
+      isArchived: host.isArchived,
+      resolveHomeAgent: host.resolveAgent,
+      resolveAgentRoute,
+      onChanged: () => {
+        cfcController?.reconcile(Boolean(life && power.running()));
+        invalidateConsole?.();
+      },
+    });
+    lifeCtx.effect(() => lifeCtx.on('agent/created', ({ agent, source }) => {
+      if (source === 'startup' && isHome(agent.id)) worldModels.applyToNewHome(agent);
+      return undefined;
+    }), 'dsh-world home model');
+    lifeCtx.effect(() => {
+      const offAdapters = lifeCtx.on('llm/adapters-updated', () => invalidateConsole?.());
+      const offModels = lifeCtx.on('llm/models-updated', () => invalidateConsole?.());
+      return () => { offAdapters(); offModels(); };
+    }, 'dsh-world llm catalog');
 
     const configEditor = lifeCtx.get('configEditor') as ConfigEditor | undefined;
     const profileDir = () => (lifeCtx.get('profileContext') as { dir?: string } | undefined)?.dir;
@@ -649,10 +710,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
           const agent = homeId && lifeCtx.agents.list().find(value => value.id === homeId);
           if (!homeId || !agent || !cfcHost) return;
           const live = resolveAgentRoute(agent);
-          const sidecarCfg = config.cfc?.llm?.sidecarRoute;
-          const sidecar = sidecarCfg?.provider && sidecarCfg?.model
-            ? { provider: sidecarCfg.provider, model: sidecarCfg.model }
-            : undefined;
+          const sidecar = resolveSidecarRoute();
           const provider = sidecar?.provider ?? live?.provider;
           const model = sidecar?.model ?? live?.model;
           if (!provider || !model || !cfcHost.supports(provider, model)) return;
@@ -719,6 +777,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
       memoryBlock: power.memoryBlock, notes, coldHours: power.coldHours, autoRecall: power.autoRecall,
       recallTriggers: () => { try { return recallTriggers.all(); } catch { return [...DEFAULT_RECALL_TRIGGERS]; } },
       selectedArchiveScope: power.selectedArchiveScope, workspacePermissions: permissions.snapshot,
+      models: worldModels.snapshot,
       archiveSession,
       compactionPreset: () => configEditor ? compactionPresetOverride(configEditor, config.agentPreset, profileDir()) : null,
       turnPrompt: power.turnPrompt,
@@ -809,6 +868,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
       setColdHours: hours => { power.setColdHours(hours); sources.invalidate(); },
       setAutoRecall: on => { power.setAutoRecall(on); sources.invalidate(); },
       setWorkspacePermission: permission => { permissions.set(permission); sources.invalidate(); },
+      setModels: patch => worldModels.apply(patch),
       setCompactAfterReview: on => { power.setCompactAfterReview(on); sources.invalidate(); },
       setSchedule: next => { power.setSchedule(next); life?.reschedule(); cfcController?.setSleepWindow(deriveSleepWindow()); sources.invalidate(); },
       setArchiveScope: scope => { power.setArchiveScope(scope); sources.invalidate(); return power.restartRequired(); },

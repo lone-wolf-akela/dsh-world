@@ -2,7 +2,7 @@ import type { DreamFeedback } from '../cfc/dream.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { jsonObject, knownHost, readBody, sendJson, type JsonResult } from '../http.ts';
 import { LEGACY_PERSONA_IDENTITY, PERSONA_LAYERS, type Persona } from '../persona.ts';
-import { MAX_CFC_THRESHOLD, MIN_CFC_THRESHOLD, validBalconyPort, validCfcThreshold, validColdHours, validTurns, validWechatBuffer, validWechatPartner, MAX_COLD_HOURS, validWechatContext, validWorkspacePermission, MAX_WECHAT_BUFFER_SECONDS, MAX_WECHAT_CONTEXT, validInboxMode, validInboxNames, MAX_INBOX_NAMES, MAX_INBOX_NAME, type InboxSettingsPatch } from '../worldSwitch.ts';
+import { MAX_CFC_THRESHOLD, MIN_CFC_THRESHOLD, validBalconyPort, validCfcThreshold, validColdHours, validModelRoute, validTurns, validWechatBuffer, validWechatPartner, MAX_COLD_HOURS, validWechatContext, validWorkspacePermission, MAX_WECHAT_BUFFER_SECONDS, MAX_WECHAT_CONTEXT, validInboxMode, validInboxNames, MAX_INBOX_NAMES, MAX_INBOX_NAME, type InboxSettingsPatch, type ModelRouteSelection } from '../worldSwitch.ts';
 import { validArchiveScope, type MemoryArchiveScope } from '../archiveSelection.ts';
 import { NOTE_LINES, validMemoryBlockLimits, type MemoryBlockLimits } from '../notes.ts';
 import type { PhotoStore } from '../life/photos.ts';
@@ -35,6 +35,21 @@ export interface ConsoleSources {
   memoryFind?(input: Record<string, unknown>): Promise<MemoryPage>;
   memoryRead?(input: Record<string, unknown>): Promise<MemoryContent>;
 }
+export interface ModelSettingsPatch {
+  chat?: ModelRouteSelection;
+  /** `null` follows the chat model; object selects a dedicated background thinking model. */
+  sidecar?: { provider: string; model: string } | null;
+  /** When true and VA-CfC is already enabled + audited, add the selected chat route to auditedRoutes. */
+  auditCfcRoute?: boolean;
+}
+
+export interface ModelSettingsResult {
+  homeSwitched: boolean;
+  homeSessionId: string | null;
+  chat: ModelRouteSelection | null;
+  sidecar: { provider: string; model: string } | null;
+}
+
 /** What the console can change: whether her world runs, and her persona and world prompt. */
 export interface ConsoleActions {
   start(): Promise<void>;
@@ -71,6 +86,7 @@ export interface ConsoleActions {
   setAutoRecall?(on: boolean): void;
   setArchiveScope(scope: MemoryArchiveScope): boolean;
   setWorkspacePermission(permission: string): void;
+  setModels?(patch: ModelSettingsPatch): Promise<ModelSettingsResult>;
   /** Whether the evening look back is followed by applying and compacting her home (on unless turned off). */
   setCompactAfterReview(on: boolean): void;
   /** Local HH:MM of the evening look back and the morning wake; a field left out stays, null goes back to its default. */
@@ -331,6 +347,40 @@ async function write(actions: ConsoleActions, path: string, body: Record<string,
       if (!validWorkspacePermission(body?.permission)) return bad('工作区权限必须为非空字符串');
       try { actions.setWorkspacePermission(body.permission); return ok(); }
       catch (error) { return bad(error instanceof Error ? error.message : String(error)); }
+    }
+    case '/console/models': {
+      if (!actions.setModels) return { status: 404, body: { error: '当前宿主不支持模型设置' } };
+      const { chat, sidecar, auditCfcRoute } = body ?? {};
+      if (chat === undefined && sidecar === undefined) return bad('至少需要选择对话模型或后台思考模型');
+      if (auditCfcRoute !== undefined && typeof auditCfcRoute !== 'boolean') return bad('auditCfcRoute 必须是布尔值');
+      let parsedChat: ModelRouteSelection | undefined;
+      if (chat !== undefined) {
+        if (!validModelRoute(chat, true)) return bad('对话模型必须包含有效的服务商和模型名称');
+        const effort = typeof chat.reasoningEffort === 'string' && chat.reasoningEffort.trim() ? chat.reasoningEffort.trim() : undefined;
+        parsedChat = {
+          provider: chat.provider.trim(),
+          model: chat.model.trim(),
+          ...(effort ? { reasoningEffort: effort } : {}),
+        };
+      }
+      let parsedSidecar: { provider: string; model: string } | null | undefined;
+      if (sidecar !== undefined) {
+        if (sidecar === null) parsedSidecar = null;
+        else {
+          if (!validModelRoute(sidecar, false)) return bad('后台思考模型必须包含有效的服务商和模型名称，或 null 跟随对话模型');
+          parsedSidecar = { provider: sidecar.provider.trim(), model: sidecar.model.trim() };
+        }
+      }
+      try {
+        const result = await actions.setModels({
+          ...(parsedChat !== undefined ? { chat: parsedChat } : {}),
+          ...(parsedSidecar !== undefined ? { sidecar: parsedSidecar } : {}),
+          ...(auditCfcRoute !== undefined ? { auditCfcRoute } : {}),
+        });
+        return ok({ ok: true, ...result });
+      } catch (error) {
+        return bad(errorText(error));
+      }
     }
     case '/console/world-prompt': { if (typeof body?.text !== 'string') return bad('text must be a string'); actions.saveWorldPrompt(body.text); return ok(); }
     case '/console/bridge': {

@@ -24,6 +24,32 @@ export function estimateTokens(text: string): number {
   const cjk = (text.match(/[㐀-鿿豈-﫿　-〿＀-￯]/g) ?? []).length;
   return Math.round(cjk * 0.6 + (text.length - cjk) / 3.5);
 }
+export interface ModelOption {
+  provider: string;
+  providerName: string;
+  model: string;
+  name: string;
+  efforts?: { id: string; name: string }[];
+  defaultEffort?: string;
+}
+
+export interface ModelsSnapshot {
+  chat: {
+    provider: string;
+    model: string;
+    reasoningEffort?: string;
+    source: 'home' | 'world' | 'default';
+  } | null;
+  sidecar: {
+    provider: string;
+    model: string;
+    source: 'world' | 'config';
+  } | null;
+  sidecarSupported: boolean;
+  homeSessionId: string | null;
+  options: ModelOption[];
+}
+
 export interface SnapshotDeps {
   ctx: Context;
   config: WorldConfig;
@@ -58,6 +84,8 @@ export interface SnapshotDeps {
   /** The evening look back and the morning wake, with what an empty field goes back to; absent without the life line. */
   schedule?(): DailySchedule & { defaults: DailySchedule };
   workspacePermissions?(): { defaultPermission: string; options: { value: string; name: string; description?: string }[] };
+  /** Dialogue and background-thinking (VA-CfC sidecar) model selections plus available host models. */
+  models?(): Promise<ModelsSnapshot | null> | ModelsSnapshot | null;
   /** The WeChat module's state; undefined while it is off or her world is stopped. */
   wechat?(): unknown;
   /** Whose conversations her archive keeps; the memory block shown is read through it. */
@@ -103,10 +131,12 @@ export function consoleSources(deps: SnapshotDeps): ConsoleSources & { invalidat
     const selectedArchiveScope = deps.selectedArchiveScope?.() ?? archiveScope;
     const native = deps.native?.() ?? null;
     const balcony = deps.balcony?.() ?? null;
+    const models = (await deps.models?.()) ?? null;
     return {
       worldId: config.worldId, timeZone: config.timeZone, now: new Date().toISOString(), running: deps.running(), name: deps.names().companion,
       budget: { daily: deps.dailyBudget() ?? null, today: life?.spend ?? null },
       workspace: deps.workspacePermissions?.() ?? null,
+      models,
       compactAfterReview: deps.compactAfterReview?.() ?? null,
       schedule: deps.schedule?.() ?? null,
       life: life ? { homeSessionId: life.homeSessionId, status: home ? home.status : 'cold', alarm: life.nextAlarm ?? life.alarm, dayPlan: life.dayPlan ? { day: life.dayPlan.day, items: life.dayPlanRows } : undefined, review: life.review, recentWakes: lifeStore?.wakes().slice(-5).reverse() ?? [] } : null,

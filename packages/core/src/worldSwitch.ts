@@ -11,6 +11,12 @@ import { DEFAULT_CFC_THRESHOLD, MAX_CFC_THRESHOLD, MIN_CFC_THRESHOLD, validCfcTh
 import type { WorldConfig } from './types.ts';
 
 export { DEFAULT_CFC_THRESHOLD, MAX_CFC_THRESHOLD, MIN_CFC_THRESHOLD, validCfcThreshold };
+export interface ModelRouteSelection {
+  provider: string;
+  model: string;
+  reasoningEffort?: string;
+}
+
 export interface CfcSwitchSettings {
   enabled: boolean;
   audited: boolean;
@@ -27,7 +33,7 @@ export function cfcRouteKey(provider?: string, model?: string): string | undefin
   return p && m ? `${p}/${m}` : undefined;
 }
 
-interface WorldSettings { running: boolean; listenEnabled?: boolean; started?: true; resumeAt?: number; dailyBudget?: number; memoryTurns?: number; memoryBlock?: MemoryBlockLimits; coldHours?: number; autoRecall?: boolean; selfMaxChars?: number; wikiCatalogMaxChars?: number; turnPrompt?: string; archiveScope?: MemoryArchiveScope; workspacePermission?: string; wechatContext?: number; wechatBufferSeconds?: number; wechatPartner?: string; wechatEnabled?: boolean; cottageEnabled?: boolean; qqEnabled?: boolean; balconyPort?: number; computerEnabled?: boolean; desktopEnabled?: boolean; compactAfterReview?: boolean; compactionSwapped?: boolean; consoleSwitchesOnly?: boolean; reviewTime?: string; wakeTime?: string; inboxEnabled?: boolean; inboxMode?: InboxMode; inboxIgnore?: string[]; inboxAllow?: string[]; cfc?: { enabled?: boolean; audited?: boolean; auditedRoutes?: string[]; recallThreshold?: number; expressionThreshold?: number } }
+interface WorldSettings { running: boolean; listenEnabled?: boolean; started?: true; resumeAt?: number; dailyBudget?: number; memoryTurns?: number; memoryBlock?: MemoryBlockLimits; coldHours?: number; autoRecall?: boolean; selfMaxChars?: number; wikiCatalogMaxChars?: number; turnPrompt?: string; archiveScope?: MemoryArchiveScope; workspacePermission?: string; chatModel?: ModelRouteSelection; sidecarModel?: ModelRouteSelection | null; wechatContext?: number; wechatBufferSeconds?: number; wechatPartner?: string; wechatEnabled?: boolean; cottageEnabled?: boolean; qqEnabled?: boolean; balconyPort?: number; computerEnabled?: boolean; desktopEnabled?: boolean; compactAfterReview?: boolean; compactionSwapped?: boolean; consoleSwitchesOnly?: boolean; reviewTime?: string; wakeTime?: string; inboxEnabled?: boolean; inboxMode?: InboxMode; inboxIgnore?: string[]; inboxAllow?: string[]; cfc?: { enabled?: boolean; audited?: boolean; auditedRoutes?: string[]; recallThreshold?: number; expressionThreshold?: number } }
 export interface InboxSettingsPatch { mode?: InboxMode; ignore?: readonly string[] | null; allow?: readonly string[] }
 /** Places in the memory block when nothing else is set. */
 export const DEFAULT_MEMORY_BLOCK = Object.freeze({ notes: 50, turns: 50 });
@@ -75,6 +81,8 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
     ...(turnPrompt ? { turnPrompt } : {}),
     ...(validArchiveScope(stored?.archiveScope) ? { archiveScope: stored.archiveScope } : {}),
     ...(validWorkspacePermission(stored?.workspacePermission) ? { workspacePermission: stored.workspacePermission } : {}),
+    ...(parseStoredModelRoute(stored?.chatModel) ? { chatModel: parseStoredModelRoute(stored?.chatModel) } : {}),
+    ...(stored?.sidecarModel === null ? { sidecarModel: null } : parseStoredModelRoute(stored?.sidecarModel, false) ? { sidecarModel: parseStoredModelRoute(stored?.sidecarModel, false) } : {}),
     ...(validWechatContext(stored?.wechatContext) ? { wechatContext: stored.wechatContext } : {}),
     ...(validWechatBuffer(stored?.wechatBufferSeconds) ? { wechatBufferSeconds: stored.wechatBufferSeconds } : {}),
     ...(validWechatPartner(stored?.wechatPartner) ? { wechatPartner: stored.wechatPartner } : {}),
@@ -155,6 +163,25 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
     setWorkspacePermission(permission: string): void {
       if (!validWorkspacePermission(permission)) throw new Error('工作区权限必须为非空字符串');
       save({ ...settings, workspacePermission: permission });
+    },
+    chatModel: (): ModelRouteSelection | undefined => settings.chatModel ? { ...settings.chatModel } : undefined,
+    setChatModel(next: ModelRouteSelection | undefined): void {
+      const { chatModel: _old, ...rest } = settings;
+      if (next === undefined) { save(rest); return; }
+      const parsed = parseStoredModelRoute(next);
+      if (!parsed) throw new Error('对话模型必须包含有效的服务商和模型名称');
+      save({ ...rest, chatModel: parsed });
+    },
+    /** `undefined` falls back to config `cfc.llm.sidecarRoute`; `null` explicitly follows the chat model. */
+    sidecarModel: (): ModelRouteSelection | null | undefined =>
+      settings.sidecarModel === null ? null : settings.sidecarModel ? { ...settings.sidecarModel } : undefined,
+    setSidecarModel(next: ModelRouteSelection | null | undefined): void {
+      const { sidecarModel: _old, ...rest } = settings;
+      if (next === undefined) { save(rest); return; }
+      if (next === null) { save({ ...rest, sidecarModel: null }); return; }
+      const parsed = parseStoredModelRoute(next, false);
+      if (!parsed) throw new Error('后台思考模型必须包含有效的服务商和模型名称');
+      save({ ...rest, sidecarModel: parsed });
     },
     /** After each evening look back her home is compacted, which is when the 「我」 she has just rewritten takes effect; on unless the partner turns it off. */
     compactAfterReview: () => settings.compactAfterReview !== false,
@@ -319,6 +346,25 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
       return cfcSettings();
     },
   };
+}
+function parseStoredModelRoute(raw: unknown, allowEffort = true): ModelRouteSelection | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const candidate = raw as Record<string, unknown>;
+  const provider = typeof candidate.provider === 'string' ? candidate.provider.trim() : '';
+  const model = typeof candidate.model === 'string' ? candidate.model.trim() : '';
+  if (!provider || !model) return undefined;
+  const effort = allowEffort && typeof candidate.reasoningEffort === 'string' ? candidate.reasoningEffort.trim() : '';
+  return { provider, model, ...(effort ? { reasoningEffort: effort } : {}) };
+}
+export function validModelRoute(value: unknown, allowEffort = true): value is ModelRouteSelection {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.provider !== 'string' || !candidate.provider.trim()) return false;
+  if (typeof candidate.model !== 'string' || !candidate.model.trim()) return false;
+  if (candidate.reasoningEffort !== undefined && candidate.reasoningEffort !== null) {
+    if (!allowEffort || typeof candidate.reasoningEffort !== 'string' || !candidate.reasoningEffort.trim()) return false;
+  }
+  return true;
 }
 function parseStoredCfc(raw: unknown): WorldSettings['cfc'] | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;

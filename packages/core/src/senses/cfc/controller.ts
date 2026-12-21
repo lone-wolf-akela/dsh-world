@@ -33,6 +33,7 @@ export interface CfcSnapshotView {
   expressionThreshold: number;
   envReady?: boolean;
   route?: { provider?: string; model?: string };
+  sidecarRoute?: { provider: string; model: string };
   backend?: {
     scorer: 'llm-inline' | 'local-qwen';
     engine: 'va-cfc-v4';
@@ -133,9 +134,14 @@ export function createWorldCfcController(deps: {
       auditedRoutes: sw.auditedRoutes,
       ...resolved,
       observeContextTurns: cfg?.llm?.observeContextTurns,
-      sidecarRoute: cfg?.llm?.sidecarRoute?.provider && cfg?.llm?.sidecarRoute?.model
-        ? { provider: cfg.llm.sidecarRoute.provider, model: cfg.llm.sidecarRoute.model }
-        : undefined,
+      sidecarRoute: (() => {
+        const storedSidecar = deps.power.sidecarModel?.();
+        if (storedSidecar === null) return undefined;
+        if (storedSidecar) return { provider: storedSidecar.provider, model: storedSidecar.model };
+        return cfg?.llm?.sidecarRoute?.provider && cfg?.llm?.sidecarRoute?.model
+          ? { provider: cfg.llm.sidecarRoute.provider, model: cfg.llm.sidecarRoute.model }
+          : undefined;
+      })(),
       preserveProactiveTools: cfg?.llm?.preserveProactiveTools === true,
       selfName: cfg?.selfName?.trim() || undefined,
       observeOnly: leg ? leg.observeOnly !== false : (cfg?.observeOnly === true),
@@ -502,6 +508,7 @@ export function createWorldCfcController(deps: {
         recallThreshold: sw.recallThreshold,
         expressionThreshold: sw.expressionThreshold,
         ...(route?.provider || route?.model ? { route } : {}),
+        ...(p.sidecarRoute ? { sidecarRoute: p.sidecarRoute } : {}),
         backend: {
           scorer: p.scorerType,
           engine: p.engineType,
