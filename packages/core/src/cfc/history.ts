@@ -167,7 +167,7 @@ function downsample(points: readonly CfcHistoryPoint[], maxPoints: number): CfcH
     let standout = bucket[0]!;
     let maxScore = -1;
     for (const pt of bucket) {
-      const eventBonus = pt.kind && pt.kind !== 'tick' ? 2 : 0;
+      const eventBonus = pt.kind === 'reflection_trigger' ? 4 : (pt.kind && pt.kind !== 'tick' ? 2 : 0);
       const score = eventBonus + Math.abs(pt.v) + Math.abs(pt.a) + (pt.r ?? 0) + (pt.e ?? 0);
       if (score > maxScore) { maxScore = score; standout = pt; }
     }

@@ -468,6 +468,7 @@ export function createWorldCfc(options: Options) {
           release = room.begin(call);
           if (!release) return;
         }
+        history.record(point, 'reflection_trigger', true);
         const current = () => !call.aborted && ledger.revision() === revision && !ledger.pending();
         const anchor = engine.dumpState();
         const excluded = new Set([...anchor.deliveredClueIds, ...(anchor.reflectedRefs ?? [])]);

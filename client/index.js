@@ -893,7 +893,7 @@ function worldConsole(react, worldId, createExtension) {
       return '已开启，世界启动后生效'
     }
     var CFC_RANGES = [['4h', '4 小时'], ['24h', '24 小时'], ['7d', '7 天'], ['30d', '30 天']]
-    var CFC_KIND_LABEL = { chat: '对话', reflection: '自主思考', alarm: '闹钟', partner: '到达', start: '启动', stop: '停止', live: '此刻' }
+    var CFC_KIND_LABEL = { chat: '对话', reflection_trigger: '触发思考', reflection: '自主思考', alarm: '闹钟', partner: '到达', start: '启动', stop: '停止', live: '此刻' }
     var CFC_SERIES = [
       { key: 'v', label: 'V 效价', color: '#c49a52' },
       { key: 'a', label: 'A 唤醒度', color: '#c4553a' },
@@ -941,6 +941,34 @@ function worldConsole(react, worldId, createExtension) {
           pen = true
         }
         return d.join(' ')
+      }
+      function buildAreaPath(field, yFn, baseY) {
+        var segs = [], cur = []
+        for (var i = 0; i < points.length; i++) {
+          var val = points[i][field]
+          if (typeof val !== 'number' || !isFinite(val)) {
+            if (cur.length > 1) segs.push(cur)
+            cur = []
+            continue
+          }
+          cur.push([xOf(points[i].t), yFn(val)])
+        }
+        if (cur.length > 1) segs.push(cur)
+        var d = []
+        for (var s = 0; s < segs.length; s++) {
+          var seg = segs[s]
+          d.push('M' + seg[0][0].toFixed(1) + ',' + baseY.toFixed(1))
+          for (var j = 0; j < seg.length; j++) {
+            d.push('L' + seg[j][0].toFixed(1) + ',' + seg[j][1].toFixed(1))
+          }
+          d.push('L' + seg[seg.length - 1][0].toFixed(1) + ',' + baseY.toFixed(1) + 'Z')
+        }
+        return d.join(' ')
+      }
+      function isLegacySpikeTick(idx) {
+        var pt = points[idx], next = points[idx + 1]
+        return Boolean(pt && pt.kind === 'tick' && recallThr !== null && typeof pt.r === 'number' && pt.r >= recallThr
+          && next && typeof next.r === 'number' && next.r < pt.r - 0.3 && (next.t - pt.t) <= 300000)
       }
       function tickLabel(ms) {
         try {
@@ -1032,7 +1060,7 @@ function worldConsole(react, worldId, createExtension) {
             activeX !== null ? h('line', { x1: activeX, x2: activeX, y1: TOP_PT, y2: TOP_H - TOP_PB, stroke: 'currentColor', strokeOpacity: 0.35, strokeDasharray: '2,2' }) : null,
             activeX !== null && activePt && !hidden.v ? h('circle', { cx: activeX, cy: yVA(activePt.v), r: 4, fill: '#c49a52', stroke: '#fff', strokeWidth: 1.5 }) : null,
             activeX !== null && activePt && !hidden.a ? h('circle', { cx: activeX, cy: yVA(activePt.a), r: 4, fill: '#c4553a', stroke: '#fff', strokeWidth: 1.5 }) : null),
-          h('div', { className: 'dw-chart-title' }, '思考 / 表达冲动（0 至 1，虚线为当前阈值）'),
+          h('div', { className: 'dw-chart-title' }, '思考 / 表达冲动（0 至 1，虚线为当前阈值，圆点标出触发思考瞬间）'),
           h('svg', {
             className: 'dw-chart-svg',
             viewBox: '0 0 ' + W + ' ' + BOT_H,
@@ -1047,10 +1075,43 @@ function worldConsole(react, worldId, createExtension) {
                 h('line', { x1: PAD_L, x2: W - PAD_R, y1: y, y2: y, stroke: 'currentColor', strokeOpacity: val === 0 ? 0.22 : 0.1 }),
                 h('text', { x: PAD_L - 6, y: y + 3, textAnchor: 'end', fontSize: 10, fill: 'currentColor', opacity: 0.55 }, val === 0 ? '0' : val.toFixed(1)))
             }),
-            recallThr !== null && !hidden.r ? h('line', { x1: PAD_L, x2: W - PAD_R, y1: yUrge(recallThr), y2: yUrge(recallThr), stroke: '#4a7c9b', strokeOpacity: 0.45, strokeDasharray: '4,3' }) : null,
-            exprThr !== null && !hidden.e ? h('line', { x1: PAD_L, x2: W - PAD_R, y1: yUrge(exprThr), y2: yUrge(exprThr), stroke: '#5a8f69', strokeOpacity: 0.45, strokeDasharray: '4,3' }) : null,
+            !hidden.r ? h('path', { d: buildAreaPath('r', yUrge, yUrge(0)), fill: '#4a7c9b', fillOpacity: 0.12 }) : null,
+            !hidden.e ? h('path', { d: buildAreaPath('e', yUrge, yUrge(0)), fill: '#5a8f69', fillOpacity: 0.12 }) : null,
+            recallThr !== null && !hidden.r ? h('g', { key: 'rthr' },
+              h('line', { x1: PAD_L, x2: W - PAD_R, y1: yUrge(recallThr), y2: yUrge(recallThr), stroke: '#4a7c9b', strokeOpacity: 0.55, strokeDasharray: '4,3' }),
+              h('text', { x: W - PAD_R - 2, y: Math.max(BOT_PT + 8, yUrge(recallThr) - 3), textAnchor: 'end', fontSize: 9.5, fill: '#4a7c9b', opacity: 0.85 }, '思考阈值 ' + recallThr.toFixed(2))) : null,
+            exprThr !== null && !hidden.e ? h('g', { key: 'ethr' },
+              h('line', { x1: PAD_L, x2: W - PAD_R, y1: yUrge(exprThr), y2: yUrge(exprThr), stroke: '#5a8f69', strokeOpacity: 0.55, strokeDasharray: '4,3' }),
+              h('text', { x: PAD_L + 4, y: Math.max(BOT_PT + 8, yUrge(exprThr) - 3), textAnchor: 'start', fontSize: 9.5, fill: '#5a8f69', opacity: 0.85 }, '表达阈值 ' + exprThr.toFixed(2))) : null,
+            !hidden.r ? points.map(function (pt, idx) {
+              var isTrigger = pt.kind === 'reflection_trigger' || isLegacySpikeTick(idx)
+              var isDone = pt.kind === 'reflection'
+              if (!isTrigger && !isDone) return null
+              var x = xOf(pt.t)
+              return h('line', {
+                key: 'rm-' + idx,
+                x1: x, x2: x,
+                y1: isTrigger && typeof pt.r === 'number' ? yUrge(pt.r) : BOT_PT,
+                y2: yUrge(0),
+                stroke: '#4a7c9b',
+                strokeOpacity: isTrigger ? 0.38 : 0.2,
+                strokeWidth: isTrigger ? 1.2 : 1,
+                strokeDasharray: isTrigger ? undefined : '2,2',
+              })
+            }) : null,
             !hidden.r ? h('path', { d: buildPath('r', yUrge), fill: 'none', stroke: '#4a7c9b', strokeWidth: 2, strokeLinejoin: 'round', strokeLinecap: 'round' }) : null,
             !hidden.e ? h('path', { d: buildPath('e', yUrge), fill: 'none', stroke: '#5a8f69', strokeWidth: 2, strokeLinejoin: 'round', strokeLinecap: 'round' }) : null,
+            !hidden.r ? points.map(function (pt, idx) {
+              if (typeof pt.r !== 'number') return null
+              var isTrigger = pt.kind === 'reflection_trigger' || isLegacySpikeTick(idx)
+              if (isTrigger) {
+                return h('circle', { key: 'rp-' + idx, cx: xOf(pt.t), cy: yUrge(pt.r), r: pt.kind === 'reflection_trigger' ? 3.5 : 3.0, fill: '#4a7c9b', stroke: '#fff', strokeWidth: 1.2 })
+              }
+              if (pt.kind === 'reflection') {
+                return h('circle', { key: 'rf-' + idx, cx: xOf(pt.t), cy: yUrge(pt.r), r: 2.3, fill: '#4a7c9b', fillOpacity: 0.7 })
+              }
+              return null
+            }) : null,
             showDots && !hidden.r ? points.map(function (pt, idx) {
               return typeof pt.r === 'number' ? h('circle', { key: 'rd-' + idx, cx: xOf(pt.t), cy: yUrge(pt.r), r: 2.3, fill: '#4a7c9b' }) : null
             }) : null,

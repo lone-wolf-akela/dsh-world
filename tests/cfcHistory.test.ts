@@ -169,7 +169,8 @@ test('CfcHistoryChart fetches history, switches time range, and renders dual-pan
   const svgs = rendered.filter(el => el.type === 'svg');
   assert.equal(svgs.length, 2, 'renders separate V/A and reflection/expression SVG panels');
   const paths = rendered.filter(el => el.type === 'path');
-  assert.equal(paths.length, 4, 'renders all 4 series paths');
+  assert.equal(paths.filter(p => p.props?.fill === 'none').length, 4, 'renders all 4 series line paths');
+  assert.equal(paths.filter(p => p.props?.fill !== 'none').length, 2, 'renders area fills for urge curves');
 
   // Switch range to 7 天
   const btn7d = rendered.find(el => el.type === 'button' && el.children[0] === '7 天');
