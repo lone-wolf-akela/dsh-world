@@ -282,3 +282,24 @@ test('withContext preserves finish.replayState so Gemini tool-call thought_signa
   assert.ok(finish && finish.type === 'finish');
   assert.deepEqual(finish.replayState, sig);
 });
+
+test('withContext forwards upstream finish error chunks intact for dsh-llm-retry and logging', async t => {
+  const failure = { code: 'SERVER', message: '503 Service Unavailable', status: 503 };
+  const { ctx } = await hostFixture(t, async function* () {
+    yield { type: 'usage', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
+    yield { type: 'finish', reason: { kind: 'error', failure } };
+  });
+  const host = createLockedDshPrivateHost(ctx.llm, () => true, { finalOnly: true })!;
+  const chunks: StreamChunk[] = [];
+  for await (const chunk of host.withContext!({
+    provider: 'test',
+    model: 'test',
+    messages: [user('hi')],
+  }, '【背景，仅供参考】{"valence":0.2,"arousal":0.1,"focus":"hi"}')) {
+    chunks.push(chunk);
+  }
+  const finish = chunks.find(c => c.type === 'finish');
+  assert.ok(finish && finish.type === 'finish');
+  assert.equal(finish.reason.kind, 'error');
+  assert.deepEqual(finish.reason.failure, failure);
+});
