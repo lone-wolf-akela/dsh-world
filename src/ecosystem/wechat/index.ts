@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync, rmSync } from 'node:fs';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
@@ -18,6 +18,7 @@ import { createStickerLibrary } from './stickerLibrary.ts';
 import { createStickerTools } from './stickerTools.ts';
 import { createWechatPresence } from './presence.ts';
 import type { ElsewhereSource } from 'dsh-world-core/internal/elsewhere';
+import { isStatusCommand } from 'dsh-world-core/internal/selfStatus';
 import { reassembleOnChange, type InWorld } from 'dsh-world-core/internal/worldScope';
 import { offerToolGroup, type ToolCatalog } from 'dsh-world-core/internal/toolCatalog';
 
@@ -55,7 +56,7 @@ function readPendingInbound(value: unknown): PendingInboundReport {
   return { items, total: report.total };
 }
 
-export function createWechatModule(deps: { ctx: Context; toolCatalog?: ToolCatalog; home(identity: SpeakerIdentity): Promise<Agent>; midTurn?(agent: Agent): boolean; file: string; worldId?: string; timeZone?: string; inWorld?: InWorld; incomingDir?: string; origin(): string; allowedHosts: readonly string[]; partnerMessage?(identity: SpeakerIdentity, text: string, sentAt?: string): void; queuedMessage?: Parameters<typeof createWechatSending>[0]['queuedMessage']; settings?(): { contextMessages: number; bufferSeconds: number }; record?(reply: PreparedReply): Promise<string>; receipt?(receipt: WechatReceipt): Promise<void>; cfcReceipt?(receipt: WechatReceipt, target: string): void; cfcAllowed?(id: string, target: string): boolean }) {
+export function createWechatModule(deps: { ctx: Context; toolCatalog?: ToolCatalog; home(identity: SpeakerIdentity): Promise<Agent>; midTurn?(agent: Agent): boolean; file: string; worldId?: string; timeZone?: string; inWorld?: InWorld; incomingDir?: string; origin(): string; allowedHosts: readonly string[]; partnerMessage?(identity: SpeakerIdentity, text: string, sentAt?: string): void; commandReply?(text: string): Promise<string | undefined>; queuedMessage?: Parameters<typeof createWechatSending>[0]['queuedMessage']; settings?(): { contextMessages: number; bufferSeconds: number }; record?(reply: PreparedReply): Promise<string>; receipt?(receipt: WechatReceipt): Promise<void>; cfcReceipt?(receipt: WechatReceipt, target: string): void; cfcAllowed?(id: string, target: string): boolean }) {
   const worldId = deps.worldId ?? 'default';
   const path = worldPath(worldId) + '/wechat/ask';
   const token = randomBytes(32).toString('hex');
@@ -162,6 +163,22 @@ export function createWechatModule(deps: { ctx: Context; toolCatalog?: ToolCatal
     if ((!text && !media.length && !reference) || [...text].length > 2000) return { status: 400, body: { error: 'bad request' } };
     if (identity.channel !== 'wechat') return { status: 400, body: { error: 'bad channel' } };
     if ((identity.conversationType === 'group') !== identity.conversationId.endsWith('@chatroom')) return { status: 400, body: { error: 'bad conversation type' } };
+    if (deps.commandReply && !media.length && !reference && isStatusCommand(text)) {
+      try {
+        const reply = await deps.commandReply(text);
+        if (reply !== undefined) {
+          const key = typeof deliveryId === 'string' ? `delivery:${deliveryId}` : `msg:${identity.conversationId}:${Date.now()}:${randomBytes(8).toString('hex')}`;
+          const cmdId = createHash('sha256').update(`cmd:status:${key}`).digest('hex');
+          if (!sending.enqueueCommandReply(cmdId, identity.conversationId, reply)) {
+            return { status: 503, body: { error: 'wechat command reply unavailable' } };
+          }
+          return { status: 200, body: { accepted: true, id: cmdId, text: '' } };
+        }
+      } catch (error) {
+        deps.ctx.logger.warn('dsh-world WeChat command failed:', error);
+        return { status: 503, body: { error: 'wechat command failed' } };
+      }
+    }
     try {
       // When the adapter says when it was sent: an older one leaves it out, and the message is then taken as just sent.
       const sentAt = typeof body?.sentAt === 'string' && Number.isFinite(Date.parse(body.sentAt)) ? body.sentAt : undefined;

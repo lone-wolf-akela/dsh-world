@@ -18,6 +18,7 @@ import type { LifeRuntime } from 'dsh-world-core/internal/life/runtime';
 import { createOutlet } from 'dsh-world-core/internal/outlets';
 import { createPackageInstaller, readPackageManifest } from 'dsh-world-core/internal/packageInstall';
 import { writePrivateJsonState } from 'dsh-world-core/internal/privateJson';
+import { isStatusCommand, type ChannelStatusEntry } from 'dsh-world-core/internal/selfStatus';
 import { formatLocalTime } from 'dsh-world-core/internal/timeContext';
 import type { WorldConfig } from 'dsh-world-core/internal/types';
 import { roomTitle } from 'dsh-world-core/internal/worldPrompt';
@@ -153,8 +154,10 @@ export function apply(ctx: Context, config: Config): void {
       };
     },
     createLifeExtension(core: WorldCoreHandle, env: WorldCoreLifeEnv): WorldCoreLifeExtension {
-      const { lifeCtx, host, webServer, toolCatalog, homeApply, hostAbort, profile, profileDir, memoryAccess } = env;
+      const { lifeCtx, host, webServer, toolCatalog, homeApply, hostAbort, profile, profileDir, memoryAccess, selfStatus } = env;
       const { worldId, worldDir, prefix, store, power, faults, elsewhere, options, names, inWorldSession, archiveSession } = core;
+      const commandReply = async (text: string): Promise<string | undefined> => isStatusCommand(text) ? selfStatus() : undefined;
+      const WECHAT_STALE_MS = 120_000;
 
       const senses = createSenses({ worldDir, roomDir: options.roomDir, config: config.listen, enabled: power.listenEnabled, faults });
       const unregisterQq = webServer.register(
@@ -207,6 +210,7 @@ export function apply(ctx: Context, config: Config): void {
           config: () => ({ port, token: config.balcony?.token ?? '', title: config.balcony?.title ?? '阳台', contextMessages: config.balcony?.contextMessages ?? 6 }),
           worldDir,
           script: join(dirname(fileURLToPath(import.meta.url)), 'qq-line.js'),
+          commandReply,
           log: message => lifeCtx.logger.info(message),
         });
         balconyChannels = channels;
@@ -270,6 +274,7 @@ export function apply(ctx: Context, config: Config): void {
           partnerMessage(identity, text, sentAt) {
             if (core.life() === current) current.contact?.receive(identity, text, sentAt === undefined ? Date.now() : Date.parse(sentAt));
           },
+          commandReply,
           cfcAllowed(id, target) { return core.cfc?.channelMayQueue('wechat', id, target) === true; },
           cfcReceipt(receipt, target) { core.cfc?.channelReceipt('wechat', receipt.id, target, receipt.status === 'uncertain' ? 'unknown' : receipt.status); },
           async receipt(receipt) {
@@ -309,6 +314,7 @@ export function apply(ctx: Context, config: Config): void {
             roomDir: options.roomDir, isHome: id => current.isHome(id), sessionKey: id => store.channelKey(id),
             partnerMessage(identity, text, at) { if (core.life() === current) current.contact?.receive(identity, text, at); },
             partnerSent(text, at, proactive) { if (core.life() === current) current.contact?.sent('QQ', text, at, proactive); },
+            commandReply,
             home: identity => usesQqHome(identity, q.bindHomeSession ?? 'owner', qqOwner()) ? current.home() : groupSessions.open(identity),
             logger: lifeCtx.logger, stateFile: join(options.roomDir, '..', 'qq-native.json'),
             config: () => ({
@@ -506,6 +512,46 @@ export function apply(ctx: Context, config: Config): void {
           }),
           room: () => ({ ...room(), ...(cottage ? { life: cottage.view() } : {}) }),
           computer: () => computer?.status(),
+        },
+        channelStatuses(): readonly ChannelStatusEntry[] {
+          const qq = qqNative?.status();
+          const qqEntry: ChannelStatusEntry = !power.qqEnabled()
+            ? { id: 'qq', label: 'QQ', state: 'unconfigured', detail: '未启用' }
+            : !qq || !qq.url.trim()
+              ? { id: 'qq', label: 'QQ', state: 'unconfigured' }
+              : qq.connected && qq.lastError !== 'QQ 账号离线'
+                ? { id: 'qq', label: 'QQ', state: 'connected' }
+                : { id: 'qq', label: 'QQ', state: 'offline', ...(qq.lastError ? { detail: qq.lastError } : {}) };
+
+          const wx = wechat?.status();
+          const wxAdapterErr = adapter?.status().error;
+          const wxLastMs = wx?.lastContactAt ? Date.parse(wx.lastContactAt) : NaN;
+          const wxStale = Number.isFinite(wxLastMs) && Date.now() - wxLastMs > WECHAT_STALE_MS;
+          const wxEntry: ChannelStatusEntry = !power.wechatEnabled()
+            ? { id: 'wechat', label: '微信', state: 'unconfigured', detail: '未启用' }
+            : !wx
+              ? { id: 'wechat', label: '微信', state: 'unconfigured', detail: '未启动' }
+              : wx.account === 'online' && !wxStale
+                ? { id: 'wechat', label: '微信', state: 'connected' }
+                : wx.account === 'online' && wxStale
+                  ? { id: 'wechat', label: '微信', state: 'offline', detail: `超过 ${Math.floor((Date.now() - wxLastMs) / 60_000)} 分钟未收到心跳` }
+                  : wx.account === 'offline'
+                    ? { id: 'wechat', label: '微信', state: 'offline', detail: wxAdapterErr || '微信账号离线' }
+                    : (config.wechatAdapter?.python && config.wechatAdapter.config) || wx.lastContactAt
+                      ? { id: 'wechat', label: '微信', state: 'offline', detail: wxAdapterErr || '等待适配器连接' }
+                      : { id: 'wechat', label: '微信', state: 'unconfigured', detail: '未连接适配器' };
+
+          const bal = balcony?.status();
+          const balPort = savedBalconyPort();
+          const balEntry: ChannelStatusEntry = !balPort
+            ? { id: 'balcony', label: '阳台', state: 'unconfigured' }
+            : bal?.serving && bal.lines > 0
+              ? { id: 'balcony', label: '阳台', state: 'connected', detail: `${bal.lines} 条连接` }
+              : bal?.serving
+                ? { id: 'balcony', label: '阳台', state: 'offline', detail: '监听中，无客户端连接' }
+                : { id: 'balcony', label: '阳台', state: 'offline', ...(bal?.lastError ? { detail: bal.lastError } : {}) };
+
+          return [qqEntry, wxEntry, balEntry];
         },
         extraFaults: () => [
           ...(adapter?.status().error ? [`微信适配器：${adapter.status().error}`] : []),

@@ -7,6 +7,7 @@ import type { ToolDefinition, ToolGuard } from '@deepseek-ai/dsh-tools';
 
 type Registration = (() => void)[];
 const ALARM_TOOLS = ['plan_next', 'check_alarm', 'cancel_alarm', 'plan_day'];
+const WORLD_TOOLS = [...ALARM_TOOLS, 'self_status'];
 const HOME_TOOLS = ['keep_photo', 'list_photos', 'forget_photo'];
 
 export interface HomeTools {
@@ -51,7 +52,7 @@ export function createToolRegistry(deps: { faults: Faults; logger: { error(...ar
         if (needsAlarm || needsHome) {
           const tools = deps.tools(agent);
           if (needsAlarm) {
-            const done = register(agent, tools, ALARM_TOOLS);
+            const done = register(agent, tools, WORLD_TOOLS);
             // The world sessions' own policy comes and goes with their alarm tools.
             try { if (deps.guard) done.push(agent.ctx.tools.guard(execution => deps.inWorld(agent) ? deps.guard!(execution) : undefined)); }
             catch (error) { undo(done); throw error; }

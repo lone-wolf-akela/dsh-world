@@ -37,6 +37,7 @@ import { readPersona, writePersona, type Persona } from './persona.ts';
 import type { WorldPromptAssemblies } from './promptSection.ts';
 import { createWorldRuntime, guardWorldContext } from './runtime.ts';
 import { DEFAULT_SELF_MAX_CHARS, selfFileIn } from './self.ts';
+import { createSelfStatus, type ChannelStatusEntry } from './selfStatus.ts';
 import { createWorldCfcController, resolveCfcBackend } from './senses/cfc/controller.ts';
 import { sharedCfcDir, sharedCfcPaths } from './senses/cfc/env.ts';
 import { createCfcInstaller, type CfcInstaller } from './senses/cfc/installer.ts';
@@ -215,6 +216,7 @@ export interface WorldCoreLifeEnv {
   readonly profile: () => ProfileContext | undefined;
   readonly profileDir: () => string | undefined;
   readonly memoryAccess: MemoryAccess;
+  readonly selfStatus: () => Promise<string>;
 }
 
 export interface WorldCoreLifeExtension {
@@ -232,6 +234,7 @@ export interface WorldCoreLifeExtension {
   } | undefined;
   cfcProof?(route: { channel: 'room' | 'qq' | 'wechat'; transportId: string; target: string }): { status: 'sent' | 'failed' | 'unknown'; ts: string } | undefined;
   snapshotExtras?: Partial<Pick<SnapshotDeps, 'wechat' | 'modules' | 'room' | 'computer' | 'native' | 'balcony' | 'balconyPort'>>;
+  channelStatuses?(): readonly ChannelStatusEntry[];
   extraFaults?(): string[];
   consoleActions?: Partial<ConsoleActions>;
   extraConsoleRoute?: ExtraConsoleRoute;
@@ -610,9 +613,25 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
     });
     const memoryAccess = privateMemoryAccess(() => hostConnection);
 
+    let channelStatuses: () => readonly ChannelStatusEntry[] = () => [];
+    const selfStatus = createSelfStatus({
+      ctx: lifeCtx,
+      channels: () => channelStatuses(),
+      chat: () => worldModels.currentChat(),
+      sidecar: () => worldModels.effectiveSidecar(),
+      sidecarReasoning: () => {
+        const sidecarEffort = power.sidecarReasoningEffort();
+        const base = cfcBackend.reasoning;
+        return sidecarEffort ? { ...base, observe: sidecarEffort, reflect: sidecarEffort } : base;
+      },
+      cfcEnabled: () => cfcExperimental && power.cfcSettings().enabled,
+    });
+    const selfStatusTool = selfStatus.tool();
+
     const ext: WorldCoreLifeExtension = extOptions.createLifeExtension
-      ? extOptions.createLifeExtension(handle, { lifeCtx, host, webServer, toolCatalog, homeApply, hostAbort, profile, profileDir, memoryAccess })
+      ? extOptions.createLifeExtension(handle, { lifeCtx, host, webServer, toolCatalog, homeApply, hostAbort, profile, profileDir, memoryAccess, selfStatus: () => selfStatus.text() })
       : {};
+    if (ext.channelStatuses) channelStatuses = ext.channelStatuses;
 
     async function alarmContext(now: Date, agent: Agent, setAtISO: string) {
       const since = Date.parse(setAtISO);
@@ -662,6 +681,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
             channelOf: sessionId => parseChannelKey(store.channelKey(sessionId)),
           }),
           toolCatalog,
+          selfStatusTool,
           ...(ext.homeTools ? {
             homeTools: {
               tools: () => ext.homeTools!.tools?.() ?? [],

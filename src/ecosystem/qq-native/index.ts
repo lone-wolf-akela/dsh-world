@@ -18,6 +18,7 @@ import type { NativePatch } from '../qq/route.ts';
 import { insideDir, reassembleOnChange, type InWorld } from 'dsh-world-core/internal/worldScope';
 import { offerToolGroup, type ToolCatalog } from 'dsh-world-core/internal/toolCatalog';
 import type { ElsewhereSource } from 'dsh-world-core/internal/elsewhere';
+import { isStatusCommand } from 'dsh-world-core/internal/selfStatus';
 import { readJsonState, writeJsonState } from './jsonFile.ts';
 import { createQqDirectory } from './directory.ts';
 import { createQqPresence } from './presence.ts';
@@ -349,6 +350,8 @@ export function createQqNativeModule(deps: {
   sessionKey?(sessionId: string): string | undefined;
   partnerMessage?(identity: SpeakerIdentity, text: string, sentAt: number): void;
   partnerSent?(text: string, sentAt: number, proactive: boolean): void;
+  /** Out-of-band chat commands (e.g. `/status`): answered directly on the same channel without entering history. */
+  commandReply?(text: string): Promise<string | undefined>;
   config(): QqNativeConfig;
   /** 她的房间：语音、视频、文件只从这里发。不给就一个都不发。 */
   roomDir?: string;
@@ -933,6 +936,13 @@ export function createQqNativeModule(deps: {
     if (isGroup && !config.aliases?.[conversationId] && !directory.cachedGroupName(conversationId) && client?.getState() === 'online') {
       void directory.groupName(conversationId);
     }
+    const hasAttachmentOrQuote = (message.segments ?? []).some(seg =>
+      seg?.type === 'image' || seg?.type === 'file' || seg?.type === 'reply'
+      || seg?.type === 'forward' || seg?.type === 'record' || seg?.type === 'video');
+    if (deps.commandReply && !hasAttachmentOrQuote && isStatusCommand(text)) {
+      void runCommandReply(isGroup ? 'group' : 'private', conversationId, text);
+      return;
+    }
     const key = conversationKey(identity);
     const sentAt = new Date((message.time ?? 0) * 1000).getTime();
     const occurredAt = sentAt > 0 ? sentAt : Date.now();
@@ -960,6 +970,16 @@ export function createQqNativeModule(deps: {
       ...(sentAt > 0 ? { sentAt } : {}),
       ...(message.segments ? { segments: message.segments } : {}),
     });
+  }
+
+  async function runCommandReply(kind: 'group' | 'private', target: string, commandText: string): Promise<void> {
+    try {
+      const reply = await deps.commandReply?.(commandText);
+      if (stopped || !reply || !client || client.getState() !== 'online') return;
+      await (kind === 'group' ? client.sendGroup(target, reply) : client.sendPrivate(target, reply));
+    } catch (error) {
+      deps.logger.warn(`QQ 命令 ${commandText} 回复失败：${errorText(error)}`);
+    }
   }
 
   /**

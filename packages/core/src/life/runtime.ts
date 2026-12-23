@@ -64,6 +64,8 @@ export interface LifeDeps {
   reviewConversations?(from: number, to: number, presentMessageIds: ReadonlySet<string>, homeSessionId: string): string | undefined;
   /** More tools for her home whose set changes at run time; registered again when the revision moves. */
   homeTools?: HomeTools;
+  /** Optional read-only status tool registered on every world session. */
+  selfStatusTool?: import('@deepseek-ai/dsh-tools').ToolDefinition;
   toolCatalog?: ToolCatalog;
   photos?: () => PhotoStore;
   /** Her room's workspace; the life line reaches only its sessions. Absent, every session of hers. */
@@ -667,6 +669,7 @@ export function createLifeRuntime(deps: LifeDeps) {
     tools: agent => [
       ...lifeTools({ planNext, checkAlarm, cancelAlarm, descriptions: alarmDescriptions(alarmMessages(), templateValues()) }),
       dayPlanTool(planDay, fillMessage(alarmMessages(), 'plan_day 说明', templateValues())),
+      ...(deps.selfStatusTool ? [deps.selfStatusTool] : []),
       ...deps.photos ? photoTools({ agent, store: deps.photos, attachments: () => ctx.get('attachments') as AttachmentStore | undefined, inside: () => !stopped && agent.id === state.homeSessionId && includes(agent.session) }) : [],
     ],
   });

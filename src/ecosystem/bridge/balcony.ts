@@ -11,6 +11,7 @@ import { CONTEXT_END_NOTE } from '../shared/context.ts';
 import { askTurn } from '../shared/turn.ts';
 import { stripHostNoise } from '../shared/replyText.ts';
 import { writePrivateJsonState } from 'dsh-world-core/internal/privateJson';
+import { isStatusCommand } from 'dsh-world-core/internal/selfStatus';
 import { admit, type InWorld } from 'dsh-world-core/internal/worldScope';
 import 'dsh-world-core/internal/hostContract';
 
@@ -90,6 +91,8 @@ export function createBalcony(deps: {
   worldDir: string;
   /** 这条线那一头要跑的小程序（面板上把命令拼给人看）。 */
   script: string;
+  /** Out-of-band chat commands (e.g. `/status`): answered directly without entering session history. */
+  commandReply?(text: string): Promise<string | undefined>;
   log(message: string): void;
 }) {
   let server: WebSocketServer | undefined;
@@ -239,6 +242,19 @@ export function createBalcony(deps: {
     const from = typeof frame.from === 'string' && frame.from.trim() ? frame.from.trim().slice(0, 64) : '外面';
     if (!raw && kind !== 'ring') { send(ws, { kind: 'error', threadId, message: 'text 是空的' }); return; }
     const text = raw.slice(0, MAX_TEXT);
+
+    if ((kind === '' || kind === 'message') && deps.commandReply && isStatusCommand(text)) {
+      received += 1;
+      lastAt = new Date().toISOString();
+      void deps.commandReply(text).then(reply => {
+        if (stopped || reply === undefined) return;
+        send(ws, { kind: 'reply', threadId, text: reply });
+      }).catch(error => {
+        if (stopped) return;
+        send(ws, { kind: 'error', threadId, message: String(error) });
+      });
+      return;
+    }
 
     received += 1;
     lastAt = new Date().toISOString();

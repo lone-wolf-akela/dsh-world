@@ -94,20 +94,23 @@ export function createWechatSending(deps: { ctx: Context; file: string; worldId:
       const { id, confirmed, status: previous } = next.removed;
       const status = previous === 'claimed' ? 'uncertain' : 'failed';
       const error = next.reason;
+      const commandJob = next.removed.messageId.startsWith('cmd:');
       // Match the receipt path: write the archive first and let the next poll retry if that write fails.
-      try {
-        if (next.removed.messageId.startsWith('cfc:')) deps.cfcReceipt?.({ id, status, confirmed }, next.job.chatId);
-        else await deps.receipt?.({ id, status, confirmed });
-      }
-      catch (error) {
-        if (stopped) return;
-        const current = rowOf(id);
-        if (current && (current.status !== previous || current.confirmed !== confirmed)) continue;
-        throw error;
+      if (!commandJob) {
+        try {
+          if (next.removed.messageId.startsWith('cfc:')) deps.cfcReceipt?.({ id, status, confirmed }, next.job.chatId);
+          else await deps.receipt?.({ id, status, confirmed });
+        }
+        catch (error) {
+          if (stopped) return;
+          const current = rowOf(id);
+          if (current && (current.status !== previous || current.confirmed !== confirmed)) continue;
+          throw error;
+        }
       }
       if (stopped) return;
       const { changes } = transaction(() => db.prepare('UPDATE jobs SET status=?,error=? WHERE id=? AND status=? AND confirmed=?').run(status, error, id, previous, confirmed));
-      if (changes) tell(id, status === 'failed' ? { status, error } : { status, confirmed });
+      if (changes && !commandJob) tell(id, status === 'failed' ? { status, error } : { status, confirmed });
     }
   }
   async function release(sessionId: string, event: SessionEvent, turn: number): Promise<void> {
@@ -232,6 +235,18 @@ export function createWechatSending(deps: { ctx: Context; file: string; worldId:
       });
       return 'unknown'; // only the authenticated adapter can confirm this queue ID.
     },
+    /** Enqueues an ephemeral command reply (e.g. `/status`) without entering any session or archive. */
+    enqueueCommandReply(id: string, chatId: string, text: string): boolean {
+      if (stopped || !accountId || !chats.some(chat => chat.id === chatId)) return false;
+      if (!/^[a-f0-9]{64}$/.test(id) || !text.trim() || text.includes('\0') || Buffer.byteLength(text) >= 4095) return false;
+      const body = JSON.stringify({ id, accountId, chatId, messages: [{ type: 'text', text }] } satisfies Job);
+      const tag = 'cmd:' + id;
+      transaction(() => {
+        if (rowOf(id)) return;
+        db.prepare("INSERT INTO jobs(id,sessionId,messageId,status,body) VALUES (?,'cmd',?,'queued',?)").run(id, tag, body);
+      });
+      return true;
+    },
     cfcProof(id: string, targetId: string) {
       if (stopped) return;
       const row = rowOf(id);
@@ -278,12 +293,13 @@ export function createWechatSending(deps: { ctx: Context; file: string; worldId:
         const job: Job = JSON.parse(row.body);
         if (!['claimed', 'sent', 'uncertain', 'failed'].includes(row.status) || receipt.confirmed < row.confirmed || receipt.confirmed > job.messages.length || (receipt.status === 'sent') !== (receipt.confirmed === job.messages.length) || (receipt.status === 'failed' && receipt.confirmed !== 0) || (row.status === 'sent' && receipt.status !== 'sent')) throw new Error('无效或过时的微信回执');
       }
+      const commandJob = row?.messageId.startsWith('cmd:');
       const privateJob = row?.messageId.startsWith('cfc:');
-      if (!privateJob) await deps.receipt?.(receipt);
+      if (!privateJob && !commandJob) await deps.receipt?.(receipt);
       if (!row) return;
       transaction(() => db.prepare('UPDATE jobs SET status=?,confirmed=?,error=NULL WHERE id=?').run(receipt.status, receipt.confirmed, receipt.id));
       if (privateJob) deps.cfcReceipt?.(receipt, (JSON.parse(row.body) as Job).chatId);
-      if (row.status !== receipt.status && receipt.status !== 'sent') tell(receipt.id, receipt.status === 'failed' ? { status: 'failed' } : { status: 'uncertain', confirmed: receipt.confirmed });
+      if (!commandJob && row.status !== receipt.status && receipt.status !== 'sent') tell(receipt.id, receipt.status === 'failed' ? { status: 'failed' } : { status: 'uncertain', confirmed: receipt.confirmed });
     },
     async stop() { if (stopped) return; stopped = true; dispose(); await settle(); db.close(); },
   };
