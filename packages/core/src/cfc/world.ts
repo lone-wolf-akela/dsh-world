@@ -546,6 +546,7 @@ export function createWorldCfc(options: Options) {
           const prompt = [pending?.text, renderMood(attempt.origin, { now: Date.parse(attempt.origin.ts), moment, afterEvent: referenceAtClaim, selfName: options.selfName })].filter(Boolean).join('\n\n');
           if (ledger.stillCurrent(attempt.id, signal) && room.enqueue(attempt.triggerId, prompt)) {
             if (pending) triggerThoughts.set(attempt.triggerId, pending.createdAts);
+            history.record(attempt.origin, 'expression_trigger', true);
             return;
           }
         } catch { options.fault('delivery'); }
