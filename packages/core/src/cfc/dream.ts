@@ -36,6 +36,8 @@ interface Options {
 }
 const MAX_ITEM_FAILURES = 3;
 const empty = ():DreamState => ({ active:null,snapshots:[],pending:[],seen:[] });
+const feedbackKey = (worldId:string, conversationId:string, deliveryId:string) =>
+  createHash('sha256').update(JSON.stringify([worldId,conversationId,deliveryId])).digest('hex');
 const validAxis = (x:number|undefined): x is number => typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= 1;
 const validTs = (x:string): boolean => typeof x === 'string' && /(Z|[+-]\d{2}:\d{2})$/.test(x) && Number.isFinite(Date.parse(x));
 function sanitizeAnchor(anchor:CfcState, weightsDir?:string): CfcState | undefined {
@@ -85,6 +87,12 @@ export function createCfcDream(options:Options) {
   let sleepEligible = false;
   let work:AbortController|undefined;
   return {
+    hasFeedback(conversationId:string,deliveryId:string):boolean {
+      if (!conversationId || !deliveryId) return false;
+      const key = feedbackKey(options.worldId,conversationId,deliveryId);
+      const state = read();
+      return state.seen.includes(key) || state.pending.some(item=>item.key===key);
+    },
     recordFeedback(feedback:DreamFeedback,evidence:DreamEvidence):boolean {
       if (feedback.worldId !== options.worldId || evidence.worldId !== options.worldId ||
         !feedback.conversationId || !feedback.deliveryId || feedback.deliveryId !== evidence.deliveryId ||
@@ -100,7 +108,7 @@ export function createCfcDream(options:Options) {
         if (validAxis(feedback.arousal)) target.arousal = feedback.arousal;
         if (target.valence === undefined && target.arousal === undefined) return false;
       } else return false;
-      const key = createHash('sha256').update(JSON.stringify([options.worldId,evidence.conversationId,evidence.deliveryId])).digest('hex');
+      const key = feedbackKey(options.worldId,evidence.conversationId,evidence.deliveryId);
       const state = read();
       if (state.seen.includes(key) || state.pending.some(item=>item.key===key) || state.pending.length >= 128) return false;
       const anchor = sanitizeAnchor(evidence.origin.anchor, options.weightsDir);

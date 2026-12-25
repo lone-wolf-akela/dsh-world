@@ -761,7 +761,14 @@ export function createWorldCfc(options: Options) {
       try { return !!(run?.dream && options.dreamIdle?.() && run.dream.rollback(run.owner)); }
       catch { options.fault('dream'); return false; }
     },
-    dreamTargets() { return run?.dream ? run.ledger.feedbackTargets() : []; },
+    dreamTargets() {
+      if (!run?.dream) return [];
+      const { dream, ledger } = run;
+      return ledger.feedbackTargets().filter(item => {
+        const evidence = ledger.feedbackEvidence(item.id);
+        return !!evidence && !dream.hasFeedback(evidence.conversationId, item.id);
+      });
+    },
     recordDreamFeedback(deliveryId: string, value: Pick<DreamFeedback, 'source' | 'outcome' | 'valence' | 'arousal'>) {
       try {
         const evidence: DreamEvidence | undefined = run?.ledger.feedbackEvidence(deliveryId);

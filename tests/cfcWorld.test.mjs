@@ -78,11 +78,15 @@ test('active follow-up freezes the claim, sends once, and only its confirmed roo
   cfc.roomEvent('home', { type: 'turn/end', time: at, data: { turn: 2, reason: { kind: 'completed' } } });
   assert.equal(cfc.dreamTargets().length, 1);
   assert.equal(cfc.recordDreamFeedback(id, { source: 'partner', outcome: 'welcomed' }), true);
+  assert.equal(cfc.dreamTargets().length, 0);
   assert.equal(cfc.recordDreamFeedback(id, { source: 'partner', outcome: 'rejected' }), false);
   const raw = readFileSync(stateFile, 'utf8');
   assert.equal(JSON.parse(raw).terminal.filter(entry => entry.id === id).length, 1);
   assert.equal(JSON.parse(raw).dream.pending.length, 1);
   assert.ok(!raw.includes(marker));
+  cfc.stop();
+  cfc.start();
+  assert.equal(cfc.dreamTargets().length, 0);
 });
 
 test('room restart accepts an exact persisted visible proof, ignores uncertain receipts and does not redispatch', async t => {

@@ -26,7 +26,9 @@ test('only confirmed, uniquely attributed human feedback contributes masked nume
   for (const e of [{...evidence,status:'unknown'},{...evidence,conversationId:'other'},{...evidence,ambiguous:true}]) assert.equal(f.c.recordFeedback(feedback,e),false);
   assert.equal(f.c.recordFeedback({...feedback,outcome:'silence'},evidence),false);
   assert.equal(f.c.recordFeedback({...feedback,source:'model'},evidence),false);
+  assert.equal(f.c.hasFeedback(shared.conversationId, shared.deliveryId), false);
   assert.equal(f.c.recordFeedback(feedback,evidence),true);
+  assert.equal(f.c.hasFeedback(shared.conversationId, shared.deliveryId), true);
   assert.equal(f.c.recordFeedback(feedback,evidence),false);
   assert.deepEqual(f.state().pending[0].target,{followup:0});
   assert.equal(JSON.stringify(f.state()).includes('never persisted'), false);
@@ -40,6 +42,7 @@ test('actual isolated training improves the attributed objective without alterin
   assert.equal(await f.c.tick(owner.signal,night,true),'published');
   assert.ok(f.state().active?.id);
   assert.deepEqual(f.state().pending,[]);
+  assert.equal(f.c.hasFeedback(shared.conversationId, shared.deliveryId), true);
   assert.equal(await f.c.tick(owner.signal,night,true),'skip');
   assert.equal(f.c.rollback(owner.signal),true);
   assert.equal(f.state().active,null);
