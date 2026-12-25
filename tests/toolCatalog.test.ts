@@ -154,3 +154,46 @@ test('WeChat home hint appears only while wechat is closed in the catalog', asyn
   assert.match(contextFor(requests[thirdStart]!, third.id), /先用 open_tool_group 打开 wechat/, 'hint returns once compaction closes wechat');
   assert.equal(errors.length, 0);
 });
+
+test('eager tool groups register tools upfront, omit open_tool_group when all eager, and survive compaction', async t => {
+  const requests: GenerateOptions[] = [];
+  const { ctx, cleanup, errors } = await hostFixture(t, async function* (request) {
+    if (request.purpose === 'compaction') { yield* textResponse('summary'); return; }
+    requests.push(request);
+    yield* textResponse('ok');
+  });
+  await mountCompaction(ctx, false);
+
+  // Case 1: eager: true -> all groups registered immediately, no open_tool_group, survives compaction.
+  const eagerAll = createToolCatalog(ctx, { eager: true });
+  const { agent: a1 } = await ctx.agents.create({ sessionId: SessionId('catalog-eager-all'), agentOptions: { provider: 'test', model: 'test' } });
+  cleanup.push(offerToolGroup(eagerAll, a1, 'photos', [textTool('keep_photo'), textTool('list_photos')], () => true));
+  assert.equal(eagerAll.isOpen(a1.session, 'photos'), true);
+  a1.followup(user('第一轮 '.repeat(120))); await a1.whenIdle();
+  const names1 = requests.at(-1)?.tools?.map(tool => tool.name) ?? [];
+  assert.ok(names1.includes('keep_photo') && names1.includes('list_photos'), 'eager tools appear on first turn');
+  assert.ok(!names1.includes('open_tool_group'), 'open_tool_group is omitted when all groups are eager');
+
+  assert.ok(await ctx.compaction.compactNow(a1, new AbortController().signal));
+  assert.equal(eagerAll.isOpen(a1.session, 'photos'), true, 'eager group stays open across compaction');
+  a1.followup(user('压缩后')); await a1.whenIdle();
+  const namesAfterCompact = requests.at(-1)?.tools?.map(tool => tool.name) ?? [];
+  assert.ok(namesAfterCompact.includes('keep_photo') && namesAfterCompact.includes('list_photos'));
+
+  // Case 2: eager: ['photos'] -> photos is eager, wechat stays behind open_tool_group (enum only lists wechat).
+  const eagerPartial = createToolCatalog(ctx, { eager: ['photos'] });
+  const { agent: a2 } = await ctx.agents.create({ sessionId: SessionId('catalog-eager-partial'), agentOptions: { provider: 'test', model: 'test' } });
+  cleanup.push(offerToolGroup(eagerPartial, a2, 'photos', [textTool('keep_photo')], () => true));
+  cleanup.push(offerToolGroup(eagerPartial, a2, 'wechat', [textTool('wechat_send')], () => true));
+  assert.equal(eagerPartial.isOpen(a2.session, 'photos'), true);
+  assert.equal(eagerPartial.isOpen(a2.session, 'wechat'), false);
+  a2.followup(user('混合模式')); await a2.whenIdle();
+  const req2Tools = requests.at(-1)?.tools ?? [];
+  assert.ok(req2Tools.some(tool => tool.name === 'keep_photo'), 'eager photos tool is present');
+  assert.ok(!req2Tools.some(tool => tool.name === 'wechat_send'), 'non-eager wechat tool stays hidden');
+  const dirTool = req2Tools.find(tool => tool.name === 'open_tool_group');
+  assert.ok(dirTool, 'open_tool_group is still present for non-eager groups');
+  assert.match(dirTool.description ?? '', /wechat/);
+  assert.doesNotMatch(dirTool.description ?? '', /photos/);
+  assert.equal(errors.length, 0);
+});

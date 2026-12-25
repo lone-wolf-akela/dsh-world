@@ -12,10 +12,16 @@ const labels = {
   photos: 'Album photos',
   listen_song: 'Listen to local music through audio measurements and spectral analysis',
 };
-type GroupName = keyof typeof labels;
+export type ToolGroupName = keyof typeof labels;
+type GroupName = ToolGroupName;
+export interface ToolCatalogOptions {
+  /** Register all (true) or named tool groups eagerly instead of behind open_tool_group. */
+  eager?: boolean | readonly GroupName[];
+}
 type Dispose = () => void;
 interface Group { tools: readonly ToolDefinition[]; allowed(): boolean; close?: Dispose; closeAtTurnEnd?: boolean }
-interface CatalogEntry { groups: Map<GroupName, Group>; directory?: Dispose }
+interface EagerGroup { allowed(): boolean; close: Dispose }
+interface CatalogEntry { groups: Map<GroupName, Group>; eager: Map<GroupName, EagerGroup>; directory?: Dispose }
 
 function registerTools(agent: Agent, tools: readonly ToolDefinition[], allowed: () => boolean, left?: Dispose): Dispose {
   const registrations: Dispose[] = [];
@@ -36,12 +42,19 @@ function closeGroup(group: Group): void {
   close?.();
 }
 
-export function createToolCatalog(ctx: Context) {
+export function createToolCatalog(ctx: Context, options?: ToolCatalogOptions) {
+  const eagerSetting = options?.eager ?? false;
+  const isEager = (name: GroupName): boolean => eagerSetting === true || (Array.isArray(eagerSetting) && eagerSetting.includes(name));
   const entries = new WeakMap<Session, CatalogEntry>();
   const openTurns = new WeakSet<Session>();
   ctx.on('agent/disposed', ({ agent }) => {
     openTurns.delete(agent.session);
-    for (const group of entries.get(agent.session)?.groups.values() ?? []) closeGroup(group);
+    const entry = entries.get(agent.session);
+    if (entry) {
+      for (const group of entry.groups.values()) closeGroup(group);
+      for (const group of entry.eager.values()) group.close();
+      entry.directory?.();
+    }
     entries.delete(agent.session);
   });
   ctx.on('session/event', (session, event) => {
@@ -97,13 +110,26 @@ export function createToolCatalog(ctx: Context) {
 
   return {
     isOpen(session: Session, name: GroupName): boolean {
-      const group = entries.get(session)?.groups.get(name);
+      const entry = entries.get(session);
+      const eagerGroup = entry?.eager.get(name);
+      if (eagerGroup) return eagerGroup.allowed();
+      const group = entry?.groups.get(name);
       return group?.close !== undefined && group.allowed();
     },
     offer(agent: Agent, name: GroupName, tools: readonly ToolDefinition[], allowed: () => boolean): Dispose {
-      const entry = entries.get(agent.session) ?? { groups: new Map<GroupName, Group>() };
+      const entry = entries.get(agent.session) ?? { groups: new Map<GroupName, Group>(), eager: new Map<GroupName, EagerGroup>() };
       entries.set(agent.session, entry);
-      if (entry.groups.has(name)) throw new Error(`工具目录重复注册：${name}`);
+      if (entry.groups.has(name) || entry.eager.has(name)) throw new Error(`工具目录重复注册：${name}`);
+      if (isEager(name)) {
+        const close = registerTools(agent, tools, allowed);
+        const eagerGroup: EagerGroup = { allowed, close };
+        entry.eager.set(name, eagerGroup);
+        return () => {
+          if (entry.eager.get(name) !== eagerGroup) return;
+          entry.eager.delete(name);
+          eagerGroup.close();
+        };
+      }
       const group: Group = { tools, allowed };
       entry.groups.set(name, group);
       try { advertise(agent, entry); }

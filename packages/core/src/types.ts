@@ -61,6 +61,8 @@ export interface WorldConfig {
   };
   /** On the first start in a profile, switch its stock compaction row to the tool-free one (restart to load it); on by default. */
   replaceCompaction?: boolean;
+  /** Register all (true) or named tool groups eagerly instead of behind open_tool_group to keep tool schemas static for prefix caching. */
+  eagerToolGroups?: boolean | readonly ('qq' | 'wechat' | 'computer' | 'photos' | 'listen_song')[];
   /** Her diary directory; defaults to `<world>/diary`. */
   diaryDir?: string;
   /** Local HH:MM of the morning wake when no alarm is pending (she set none, or cancelled hers); 09:00 by default. */

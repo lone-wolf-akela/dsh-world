@@ -120,6 +120,10 @@ export const coreConfigFields = {
   alarmTemplateFile: z.string(),
   personaFile: z.string(),
   updateCheck: z.boolean().default(true).description('每天问一次 npm 上有没有新正式版，有就在世界控制台最上面提示；写 false 就不联网、不提示'),
+  eagerToolGroups: z.union([
+    z.boolean(),
+    z.array(z.union([z.const('qq'), z.const('wechat'), z.const('computer'), z.const('photos'), z.const('listen_song')])),
+  ]).default(false).description('将动态工具组改为常驻注册，跳过 open_tool_group 以避免中途修改工具列表打断前缀缓存'),
   allowedHosts: z.array(z.string()).default([]),
 };
 
@@ -515,7 +519,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
   });
 
   ctx.inject(['sessionController', 'permissionPresets', 'webServer'], lifeCtx => {
-    const toolCatalog = createToolCatalog(lifeCtx);
+    const toolCatalog = createToolCatalog(lifeCtx, { eager: config.eagerToolGroups });
     const webServer = (lifeCtx as unknown as { webServer: WebServer }).webServer;
     const host = hostLife(lifeCtx);
     let life: LifeRuntime | undefined;
