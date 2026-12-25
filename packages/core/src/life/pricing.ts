@@ -14,6 +14,7 @@ const FLASH: Price = { hit: [0.02, 0.04], miss: [1, 2], out: [4, 8] };
 const PRO: Price = { hit: [0.15, 0.3], miss: [4.5, 9], out: [13.5, 27] };
 const GEMINI_4_HELIUM: Price = flatUsd(0.075, 1.5, 7.5, 1.25);
 const GEMINI_4_NEON: Price = flatUsd(0.15, 3.0, 15.0, 1.25);
+const GEMINI_4_CARBON: Price = flatUsd(0.2, 4.0, 20.0, 1.25);
 const GEMINI_3_5_FLASH_LITE: Price = flatUsd(0.03, 0.3, 2.5);
 const GEMINI_4_CACHE_WRITE_BILLING_AT = Date.parse('2027-01-12T00:00:00Z');
 /** Matched as substrings of the model id; anything else is priced as Flash. */
@@ -22,8 +23,10 @@ const PRICES: [string, Price][] = [
   ['deepseek-flash', FLASH],
   ['deepseek-v4-flash', FLASH],
   ['gemini-4-helium', GEMINI_4_HELIUM],
+  ['gemini-helium', GEMINI_4_HELIUM],
   ['gemini-4-hydrogen', GEMINI_4_HELIUM],
   ['gemini-4-neon', GEMINI_4_NEON],
+  ['gemini-4-carbon', GEMINI_4_CARBON],
   ['gemini-3.5-flash-lite', GEMINI_3_5_FLASH_LITE],
 ];
 /** Beijing weekday hours priced as peak; weekends and the statutory holidays below are off-peak all day. */
@@ -65,7 +68,7 @@ export function priceUsage(provider: string | undefined, model: string, usage: T
   const out = usage.outputTokens;
   const writeRate = price.miss[peak] * (price.cacheWriteMultiplier ?? 1);
   // From 2027-01-12, Gemini 4 implicit cache writes bill at 1.25x when not already broken out in cacheWriteTokens.
-  const missRate = lower.includes('gemini-4-') && write === 0 && at.getTime() >= GEMINI_4_CACHE_WRITE_BILLING_AT
+  const missRate = (lower.includes('gemini-4-') || lower.includes('gemini-helium')) && write === 0 && at.getTime() >= GEMINI_4_CACHE_WRITE_BILLING_AT
     ? writeRate
     : price.miss[peak];
   const yuan = (hit * price.hit[peak] + write * writeRate + miss * missRate + out * price.out[peak]) / 1e6;
