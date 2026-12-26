@@ -4,8 +4,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createArchiveStore } from 'dsh-world-core/internal/store';
-import { createHistory, renderHistory, excludePresentMessages } from 'dsh-world-core/internal/history';
+import { createHistory, renderHistory, excludePresentMessages, excludePresentRecords, renderRecentMessages } from 'dsh-world-core/internal/history';
 import { record } from './fixtures.ts';
+import { WORLD_CHANNEL_REGISTRY } from '../src/channels.ts';
 
 async function setup(t: test.TestContext) {
   const root = await mkdtemp(join(tmpdir(), 'dsh-world-history-'));
@@ -91,7 +92,7 @@ test('channel lines say who spoke and where, never accounts or platform ids', ()
     record('b', { role: 'user', ...wechat, speakerId: 'wechat:wxid_ken', speakerName: 'Ken', conversationId: 'wxid_ken', conversationType: 'private' }),
     record('c', { role: 'user', content: '在 DSH 里说的' }),
   ];
-  const text = renderHistory([{ turnId: 't', occurredAt: messages[0].occurredAt, messages }], 'UTC', { companion: '鲸鲸', partner: '伙伴' });
+  const text = renderHistory([{ turnId: 't', occurredAt: messages[0].occurredAt, messages }], 'UTC', { companion: '鲸鲸', partner: '伙伴' }, { channels: WORLD_CHANNEL_REGISTRY });
   const [row] = rows(text);
   assert.deepEqual(row.messages[0], { role: '妈妈', time: '2026-10-23 12:30', via: '微信群「一家人」', content: messages[0].content });
   assert.deepEqual(row.messages[1], { role: 'Ken', time: '2026-10-23 12:30', via: '微信「Ken」', content: messages[1].content }, 'a private chat is named after the person when it has no name of its own');
@@ -127,13 +128,13 @@ test('the partner’s own accounts elsewhere read as the partner; someone else g
     record('d', { role: 'user', ...wechat, conversationId: 'family@chatroom', conversationType: 'group', conversationName: '一家人', speakerId: 'wechat:wxid_partner', speakerName: 'viva', content: '在群里说的' }),
     record('e', { role: 'user', ...wechat, conversationId: 'family@chatroom', conversationType: 'group', conversationName: '一家人', speakerId: 'wechat:wxid_9999', speakerName: '伙伴', content: '同名的人' }),
   ];
-  const text = renderHistory([{ turnId: 't', occurredAt: messages[0].occurredAt, messages }], 'UTC', { companion: '鲸鲸', partner: '伙伴' }, { partnerAccounts: new Set(['wechat:wxid_partner', 'qq:10001']) });
+  const text = renderHistory([{ turnId: 't', occurredAt: messages[0].occurredAt, messages }], 'UTC', { companion: '鲸鲸', partner: '伙伴' }, { partnerAccounts: new Set(['wechat:wxid_partner', 'qq:10001']), channels: WORLD_CHANNEL_REGISTRY });
   const [row] = rows(text);
   assert.deepEqual(row.messages.map((message: { role: string; via: string }) => [message.role, message.via]), [
     ['伙伴', '微信'], ['鲸鲸', '微信'], ['伙伴', 'QQ'], ['伙伴', '微信群「一家人」'], ['伙伴（尾号 9999）', '微信群「一家人」'],
   ]);
   assert.ok(!text.includes('viva'), 'the partner’s nickname there is not how she knows them');
-  const unset = rows(renderHistory([{ turnId: 't', occurredAt: messages[0].occurredAt, messages: messages.slice(0, 1) }], 'UTC', { companion: '鲸鲸', partner: '伙伴' }))[0];
+  const unset = rows(renderHistory([{ turnId: 't', occurredAt: messages[0].occurredAt, messages: messages.slice(0, 1) }], 'UTC', { companion: '鲸鲸', partner: '伙伴' }, { channels: WORLD_CHANNEL_REGISTRY }))[0];
   assert.deepEqual([unset.messages[0].role, unset.messages[0].via], ['viva', '微信「viva」'], 'unset, nobody on WeChat is taken for the partner');
 });
 test('the opening says where the block ends, and with her memory tools how to reach further back', () => {
@@ -149,7 +150,7 @@ test('what she sent to WeChat shows its words and whether it went out, without t
   const sent = (id: string, wechatDelivery: { status: 'sent' | 'uncertain' | 'failed' | 'pending'; confirmed: number; total: number }) => record(id, {
     ...wechat, speakerId: 'wechat:wxid_me', conversationId: 'wxid_ken', conversationType: 'private', conversationName: 'Ken', content: '微信回复给 wxid_ken（已确认发送 2/2；整批已确认）：\n正文', wechatDelivery });
   const messages = [sent('a', { status: 'sent', confirmed: 2, total: 2 }), sent('b', { status: 'uncertain', confirmed: 1, total: 3 }), sent('c', { status: 'failed', confirmed: 0, total: 1 }), sent('d', { status: 'pending', confirmed: 0, total: 1 })];
-  const text = renderHistory([{ turnId: 't', occurredAt: messages[0].occurredAt, messages }], 'UTC', { companion: '鲸鲸', partner: '伙伴' });
+  const text = renderHistory([{ turnId: 't', occurredAt: messages[0].occurredAt, messages }], 'UTC', { companion: '鲸鲸', partner: '伙伴' }, { channels: WORLD_CHANNEL_REGISTRY });
   const [row] = rows(text);
   assert.deepEqual(row.messages.map((message: { sent: string }) => message.sent), ['已发', '发出 1/3，第 2 条不明，后面的没发', '没发出', '还没确认']);
   assert.ok(row.messages.every((message: { content: string; via: string }) => message.content === '正文' && message.via === '微信「Ken」'));
@@ -161,7 +162,7 @@ test('retained WeChat words keep only their delivery status in the reloaded memo
   const turns = [{ turnId: message.turnId, occurredAt: message.occurredAt, messages: [message] }];
   const selected = excludePresentMessages(turns, new Set([message.sourceMessageId]));
   assert.equal(selected.length, 1);
-  const text = renderHistory(selected, 'UTC', { companion: '鲸鲸', partner: '伙伴' });
+  const text = renderHistory(selected, 'UTC', { companion: '鲸鲸', partner: '伙伴' }, { channels: WORLD_CHANNEL_REGISTRY });
   assert.ok(text.includes('"sent":"发出 1/2，第 2 条不明，后面的没发"'));
   assert.doesNotMatch(text, /只说一次/);
 });
@@ -178,4 +179,53 @@ test('legacy blank records do not consume recent turn or page slots', async t =>
   assert.ok(page.nextCursor);
   assert.equal((await store.readPage({ limit: 1, before: page.nextCursor })).records[0]?.content, '  原文\n');
   assert.deepEqual((await history.loadRecentTurns(1)).map(turn => turn.messages.map(message => message.recordId)), [['old']]);
+});
+
+test('loadRecentMessages and renderRecentMessages count each user/assistant output as one line and skip unanswered turns', async t => {
+  const { store, history } = await setup(t);
+  await store.commitRecords([
+    record('u1', { turnId: 't1', role: 'user', sourceSeq: 1, occurredAt: '2026-10-20T01:00:00.000Z', content: '问一' }),
+    record('a1', { turnId: 't1', role: 'assistant', sourceSeq: 2, occurredAt: '2026-10-20T01:00:05.000Z', content: '先查一下' }),
+    record('a2', { turnId: 't1', role: 'assistant', sourceSeq: 3, occurredAt: '2026-10-20T01:00:10.000Z', content: '最终回答' }),
+    record('u-pending', { turnId: 't2', role: 'user', sourceSeq: 4, occurredAt: '2026-10-20T02:00:00.000Z', content: '还没回' }),
+  ]);
+  const latestTwo = await history.loadRecentMessages(2);
+  assert.deepEqual(latestTwo.map(item => item.recordId), ['a2', 'a1']);
+  const text = renderRecentMessages(latestTwo, 'UTC', { companion: '鲸鲸', partner: '伙伴' });
+  assert.ok(text.startsWith('这是我最近的聊天记录：最近 2 条，从 2026-10-20 01:00 到 2026-10-20 01:00'), text);
+  const parsed = rows(text);
+  assert.equal(parsed.length, 2);
+  assert.deepEqual(parsed.map(row => [row.role, row.content]), [['鲸鲸', '最终回答'], ['鲸鲸', '先查一下']]);
+  assert.equal(excludePresentRecords(latestTwo, new Set([latestTwo[0]!.sourceMessageId])).length, 1);
+});
+
+test('unified channel outgoing delivery renders via/sent without header line for QQ and WeChat', async () => {
+  const { extractConversationRecords } = await import('dsh-world-core/internal/archive');
+  const qqEvent = {
+    type: 'user/message', seq: 1, time: Date.parse('2026-10-23T12:00:00.000Z'), surfaceOp: 'append',
+    data: {
+      id: 'qq-out-1', role: 'user',
+      source: {
+        kind: 'dsh-world-channel-outgoing', form: 'recall', worldId: 'fish',
+        identity: { channel: 'qq', accountId: '999', conversationType: 'group', conversationId: '200', conversationName: '小群', speakerId: 'qq:999' },
+        messages: [{ type: 'text', text: '主动发到群里' }],
+        delivery: { status: 'sent', confirmed: 1, total: 1 },
+      },
+      content: [{ type: 'text', text: '（已发往QQ群「小群」。）' }],
+    },
+  };
+  const extracted = extractConversationRecords(qqEvent as never, {
+    worldId: 'fish', header: { id: 'home', origin: 'user', delegationDepth: 0 } as never, inheritedEventCount: 0, turn: 1,
+  });
+  assert.equal(extracted.length, 1);
+  assert.equal(extracted[0]!.role, 'assistant');
+  assert.deepEqual(extracted[0]!.delivery, { status: 'sent', confirmed: 1, total: 1 });
+  const text = renderRecentMessages(extracted, 'UTC', { companion: '鲸鲸', partner: '伙伴' }, { channels: WORLD_CHANNEL_REGISTRY });
+  const [row] = rows(text);
+  assert.equal(row.role, '鲸鲸');
+  assert.equal(row.via, 'QQ群「小群」');
+  assert.equal(row.sent, '已发');
+  assert.equal(row.content, '主动发到群里');
+  assert.doesNotMatch(text, /QQ回复给/);
+  assert.ok(excludePresentRecords(extracted, new Set(['qq-out-1']))[0]!.content === '');
 });

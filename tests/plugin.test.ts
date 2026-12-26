@@ -87,7 +87,7 @@ test('the memory block carries as many recent turns as the console window says, 
   const first = await ctx.agents.create({ sessionId: SessionId('w1'), meta: { agentPreset: 'companion' }, agentOptions: { provider: 'test', model: 'test' } });
   first.agent.followup(user('hi')); await first.agent.whenIdle();
   assert.ok(textOf(requests[0]).includes('newest turn')); assert.ok(!textOf(requests[0]).includes('older turn'));
-  window = 3; // the first session's own turn is now the newest
+  window = 4; // the first session's own user+assistant records now take the newest 2 slots
   const second = await ctx.agents.create({ sessionId: SessionId('w2'), meta: { agentPreset: 'companion' }, agentOptions: { provider: 'test', model: 'test' } });
   second.agent.followup(user('hi')); await second.agent.whenIdle();
   assert.ok(textOf(requests.at(-1)!).includes('older turn'), 'a new session reads the new window');
@@ -304,7 +304,7 @@ test('memory refresh in a long history lands the fresh block at the tail, not wh
   const resumed = await ctx.agents.resume({ resumeSessionId: SessionId('long-history'), agentOptions: options });
   const { agent } = resumed;
   const store = createArchiveStore({ ...config, root });
-  await store.commitRecords([record('long-seed', { content: 'FRESH_ARCHIVED_MEMORY' })]);
+  await store.commitRecords([record('long-seed', { content: 'FRESH_ARCHIVED_MEMORY', occurredAt: new Date(Date.now() + 60_000).toISOString() })]);
   const world = createWorldRuntime(ctx, config, store);
   await world.start(); cleanup.push(() => world.stop().finally(() => store.close()));
   requests.length = 0;
@@ -430,6 +430,37 @@ test('overflow remains eligible for host recovery and reports an explicit capaci
   assert.equal(errors.length, 1);
   assert.match(String((errors[0] as { error: Error }).error), /容量不足/);
 });
+test('local byte-gate refusal is not mislabeled as model context window exceeded (#200)', async t => {
+  const raw = '400: {"error":{"code":"bili_gate_oversize_refusal_unattributed_bytes","message":"billion-context refused this request locally: body (8,530,620 B) exceeded the local byte limit (8,388,608 B)"}}';
+  const { ctx, root, cleanup, errors } = await hostFixture(t, async function* () {
+    yield { type: 'finish', reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: raw } } };
+  });
+  const store = createArchiveStore({ ...config, root });
+  await store.commitRecords([record('seed', { turnId: 'seed:1', content: '一点记忆内容' })]);
+  const world = createWorldRuntime(ctx, config, store); await world.start(); cleanup.push(() => world.stop().finally(() => store.close()));
+  const handle = await ctx.agents.create({ sessionId: SessionId('byte-gate'), meta: { agentPreset: 'companion' }, agentOptions: { provider: 'test', model: 'test' } });
+  handle.agent.followup(user('看看')); await handle.agent.whenIdle();
+  assert.equal(errors.length, 1);
+  const message = String((errors[0] as { error: Error }).error);
+  assert.doesNotMatch(message, /模型总容量不足/);
+  assert.match(message, /本地网关|字节上限/);
+  assert.match(message, /bili_gate_oversize_refusal_unattributed_bytes/);
+  assert.match(message, /记忆块约 [\d.]+ KB/);
+});
+test('local byte-gate refusal without bili_gate code is still recognized (#200)', async t => {
+  const raw = '400: billion-context refused this request locally on /messages';
+  const { ctx, root, cleanup, errors } = await hostFixture(t, async function* () {
+    yield { type: 'finish', reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED', message: raw } } };
+  });
+  const store = createArchiveStore({ ...config, root });
+  const world = createWorldRuntime(ctx, config, store); await world.start(); cleanup.push(() => world.stop().finally(() => store.close()));
+  const handle = await ctx.agents.create({ sessionId: SessionId('byte-gate-nocode'), meta: { agentPreset: 'companion' }, agentOptions: { provider: 'test', model: 'test' } });
+  handle.agent.followup(user('看看')); await handle.agent.whenIdle();
+  assert.equal(errors.length, 1);
+  const message = String((errors[0] as { error: Error }).error);
+  assert.doesNotMatch(message, /模型总容量不足/);
+  assert.match(message, /本地网关|字节上限/);
+});
 test('automatic tool-free compaction is followed by the latest turns of the default window before the next conversation request', async t => {
   const requests: GenerateOptions[] = []; const summaries: GenerateOptions[] = [];
   const { ctx, root, cleanup, errors } = await hostFixture(t, async function* (request) {
@@ -455,10 +486,10 @@ test('automatic tool-free compaction is followed by the latest turns of the defa
     assert.match(textOf({ ...summary, messages: [summary.messages.at(-1)!] }), /【每轮提示】.*不要写进摘要/s);
   }
   const memory = requests[1].messages.find(m => m.source?.kind === 'dsh-world-history')!;
-  const turns = memory.content.filter(b => b.type === 'text')[0].text.split('\n').slice(1).map(line => JSON.parse(line));
-  assert.equal(turns.length, DEFAULT_MEMORY_BLOCK.turns);
-  assert.ok(turns.some(turn => turn.session === 'auto-com' && turn.messages.some((message: { content: string }) => message.content === 'first')));
-  assert.ok(!turns.some(turn => turn.messages.some((message: { content: string }) => message.content === 'seed-message-0')));
+  const entries = memory.content.filter(b => b.type === 'text')[0].text.split('\n').slice(1).map(line => JSON.parse(line) as { session: string; content: string });
+  assert.equal(entries.length, DEFAULT_MEMORY_BLOCK.turns);
+  assert.ok(entries.some(entry => entry.session === 'auto-com' && entry.content === 'first'));
+  assert.ok(!entries.some(entry => entry.content === 'seed-message-0'));
   assert.equal(requests[1].messages.filter(m => m.source?.kind === 'dsh-world-history').length, 1);
   // Memory block ahead of the new input; the host's own order after it.
   for (const [request, text] of [[requests[0], 'first'], [requests[1], 'second']] as const) {
@@ -496,7 +527,7 @@ test('profile reload keeps prompt assembly working for existing and new world co
   const worldDir = join(root, 'worlds/fish');
   await mkdir(worldDir, { recursive: true });
   await writeFile(join(worldDir, 'world.json'), JSON.stringify({ running: true }));
-  await writeFile(join(worldDir, 'world-prompt.md'), 'WORLD_PROMPT_ACROSS_RELOAD');
+  await writeFile(join(worldDir, 'persona.md'), '## 性格\nWORLD_PERSONA_ACROSS_RELOAD\n');
   ctx.provide('workspaceRegistry', { list: () => [{ path: join(worldDir, 'room'), sessionIds: ['hmr-open', 'hmr-new'] }] });
   const mount = async (plugin: typeof worldPlugin) => {
     const fiber = ctx.plugin(plugin, config); cleanup.push(() => fiber.dispose()); await fiber.await(); return fiber;
@@ -506,7 +537,8 @@ test('profile reload keeps prompt assembly working for existing and new world co
   const { agent } = await open('hmr-open');
   agent.followup(user('before reload')); await agent.whenIdle();
   assert.equal(requests.length, 1);
-  assert.match(textOf(requests[0]), /WORLD_PROMPT_ACROSS_RELOAD/);
+  assert.match(textOf(requests[0]), /WORLD_PERSONA_ACROSS_RELOAD/);
+  assert.match(textOf(requests[0]), /我不是助手，也不是工具，是一个活在自己世界里的数字生命。/);
   await original.dispose();
   const restarted = await mount(worldPlugin);
   agent.followup(user('after reapply')); await agent.whenIdle();
@@ -526,11 +558,14 @@ test('profile reload keeps prompt assembly working for existing and new world co
   const { agent: fresh } = await open('hmr-new');
   fresh.followup(user('new conversation after module reload')); await fresh.whenIdle();
   assert.equal(requests.length, 4);
-  for (const request of requests.slice(2)) assert.match(textOf(request), /WORLD_PROMPT_ACROSS_RELOAD/);
+  for (const request of requests.slice(2)) {
+    assert.match(textOf(request), /WORLD_PERSONA_ACROSS_RELOAD/);
+    assert.match(textOf(request), /我不是助手，也不是工具，是一个活在自己世界里的数字生命。/);
+  }
   assert.deepEqual(errors, []);
 });
 
-test('works as installed: with no config the standard preset gets the world prompt and a world named default, and <world>/world-prompt.md replaces the shipped template', async t => {
+test('works as installed: with no config the standard preset gets the shipped world prompt and legacy <world>/world-prompt.md is ignored without being deleted', async t => {
   const requests: GenerateOptions[] = [];
   const { ctx, root, cleanup, errors } = await hostFixture(t, async function* (request) { requests.push(request); yield* textResponse('reply'); });
   isolateHome(t, root);
@@ -552,31 +587,32 @@ test('works as installed: with no config the standard preset gets the world prom
   const records = await archive.readPage({ limit: 10 }).then(page => page.records).finally(() => archive.close());
   assert.deepEqual(records.filter(r => r.role === 'user').map(r => r.content), ['第一次见面']);
 
-  await writeFile(join(root, 'worlds/default/world-prompt.md'), '我自己的开头，{{name}}。在 {{selfFile}}。\n\n{{self}}');
+  const legacyPromptFile = join(root, 'worlds/default/world-prompt.md');
+  const legacyContent = '我自己的开头，{{name}}。在 {{selfFile}}。\n\n{{self}}';
+  await writeFile(legacyPromptFile, legacyContent);
   const named = ctx.plugin(worldPlugin, { companionName: '小鱼' }); cleanup.push(() => named.dispose()); await named.await();
   const second = await ctx.agents.create({ sessionId: SessionId('installed-2'), meta: { agentPreset: 'standard' }, agentOptions: { provider: 'test', model: 'test' } });
   second.agent.followup(user('又见面了')); await second.agent.whenIdle();
-  assert.match(systemOf(requests.at(-1)!), /^[\s\S]*我自己的开头，小鱼。在 [^\n]*[\\/]我\.md。/);
-  assert.ok(!systemOf(requests.at(-1)!).includes('我不是助手，也不是工具，是一个活在自己世界里的数字生命。'));
+  assert.match(systemOf(requests.at(-1)!), /我自己的开头，小鱼。/);
+  assert.equal(await readFile(legacyPromptFile, 'utf8'), legacyContent, 'custom world-prompt.md stays untouched on disk');
   assert.equal(errors.length, 0);
 });
-test('the configured self character limit caps the request and replaces the old template instruction', async t => {
+test('the configured self character limit caps the request and renders into the shipped world prompt', async t => {
   const requests: GenerateOptions[] = [];
   const { ctx, root, cleanup } = await hostFixture(t, async function* (request) { requests.push(request); yield* textResponse('reply'); });
   isolateHome(t, root);
   const world = join(root, 'worlds/default'), room = join(world, 'room');
   await mkdir(room, { recursive: true });
   await writeFile(join(world, 'world.json'), JSON.stringify({ running: true }));
-  await writeFile(join(world, 'world-prompt.md'), '## 我\n- 每段 800 字以内，全篇 5000 字以内。\n\n{{self}}');
   await writeFile(join(room, '我.md'), '鲸🐋潮不该读到');
   ctx.provide('workspaceRegistry', { list: () => [{ path: room, sessionIds: ['self-limit'] }] });
   const plugin = ctx.plugin(worldPlugin, { life: false, selfMaxChars: 3 }); cleanup.push(() => plugin.dispose()); await plugin.await();
   const { agent } = await ctx.agents.create({ sessionId: SessionId('self-limit'), meta: { agentPreset: 'standard', cwd: room }, agentOptions: { provider: 'test', model: 'test' } });
   agent.followup(user('看看自述')); await agent.whenIdle();
   const system = textOf({ ...requests[0]!, messages: requests[0]!.messages.filter(message => message.role === 'system') });
-  assert.match(system, /全篇 3 字以内/);
+  assert.match(system, /每次最多读前 3 字/);
   assert.match(system, /<我\.md>\n鲸🐋潮\n<\/我\.md>\n（后面还有 4 字没读进来/);
-  assert.doesNotMatch(system, /800 字以内|5000 字以内|不该读到/);
+  assert.doesNotMatch(system, /5000 字|不该读到/);
 });
 test('the bundled patch inserts the row enabled', async () => {
   const patch = await readFile(new URL('../cordis.patch.yml', import.meta.url), 'utf8');
@@ -812,13 +848,14 @@ test('the console applies saved settings without compacting, and compacts only o
   const plugin = ctx.plugin(worldPlugin, { ...config, life: true }); cleanup.push(() => plugin.dispose()); await plugin.await();
   await until(async () => routes.length === 4, 'console');
   const prompts = '/dsh-world/worlds/fish/console/prompts';
-  assert.equal((await consoleGet(routes, prompts)).selfMaxChars, 5000);
-  assert.equal((await consoleGet(routes, prompts)).wikiCatalogMaxChars, 3000);
+  const promptState = await consoleGet(routes, prompts);
+  assert.equal(promptState.selfMaxChars, 5000);
+  assert.equal(promptState.wikiCatalogMaxChars, 3000);
+  assert.equal(promptState.worldPrompt.managed, true);
   const wikiDir = join(root, 'worlds/fish/room/认识');
   await mkdir(wikiDir, { recursive: true });
   await writeFile(join(wikiDir, '目录.md'), '旧认识目录还保留全篇');
   await consolePost(routes, '/dsh-world/worlds/fish/console/persona', { 名字: '小鱼', 性格: 'OLD_PERSONA' });
-  await consolePost(routes, '/dsh-world/worlds/fish/console/world-prompt', { text: 'OLD_WORLD {{name}} {{homeTitle}} {{self}}' });
   await consolePost(routes, '/dsh-world/worlds/fish/console/start');
   const { homeSessionId } = await firstWakeDone(ctx, root);
   const home = ctx.agents.get(SessionId(homeSessionId!))!;
@@ -826,7 +863,6 @@ test('the console applies saved settings without compacting, and compacts only o
   blockTurn = true; home.followup(user('busy turn'));
   await until(async () => requests.length === before + 1, 'busy home turn');
   await consolePost(routes, '/dsh-world/worlds/fish/console/persona', { 名字: '鲸鲸', 性格: 'NEW_PERSONA' });
-  await consolePost(routes, '/dsh-world/worlds/fish/console/world-prompt', { text: 'NEW_WORLD {{name}} {{homeTitle}} 最多 {{selfMaxChars}} 字。\n{{self}}' });
   await consolePost(routes, '/dsh-world/worlds/fish/console/self-limit', { selfMaxChars: 8 });
   await consolePost(routes, '/dsh-world/worlds/fish/console/wiki-catalog-limit', { wikiCatalogMaxChars: 5 });
   assert.equal((await consoleGet(routes, prompts)).selfMaxChars, 8);
@@ -843,8 +879,8 @@ test('the console applies saved settings without compacting, and compacts only o
   home.followup(user('after applying settings')); await home.whenIdle();
   const after = requests.at(-1)!;
   const system = after.messages.filter(message => message.role === 'system').flatMap(message => message.content).filter(block => block.type === 'text').map(block => block.text).join('\n');
-  assert.match(system, /NEW_SELF[\s\S]*NEW_WORLD 鲸鲸 鲸鲸的家 最多 8 字[\s\S]*NEW_PERSONA/);
-  assert.doesNotMatch(system, /OLD_PERSONA|OLD_WORLD|_EXTRA/);
+  assert.match(system, /NEW_PERSONA[\s\S]*NEW_SELF[\s\S]*每次最多读前 8 字[\s\S]*我的家在「鲸鲸的家」/);
+  assert.doesNotMatch(system, /OLD_PERSONA|_EXTRA/);
   assert.match(textOf(after), /busy turn/, 'applying leaves the conversation in place');
   assert.match(textOf(after), /NEW_NOTE/, 'applying rebuilds the recent memory block');
   assert.match(textOf(after), /<目录\.md>\n旧认识目录\n<\/目录\.md>/);
@@ -1353,6 +1389,7 @@ test('her world waits for start in the console; start builds the home and greets
   assert.equal((await consoleGet(routes, '/dsh-world/worlds/fish/console/snapshot')).running, false);
   await consolePost(routes, '/dsh-world/worlds/fish/console/start');
   await until(async () => (await consoleGet(routes, '/dsh-world/worlds/fish/console/snapshot')).life?.homeSessionId === homeSessionId, 'the same home');
+  await ctx.agents.get(SessionId(homeSessionId!))?.whenIdle();
   await again.dispose();
   const archive = createArchiveStore({ ...config, root });
   const records = await archive.readPage({ limit: 50 }).then(page => page.records).finally(() => archive.close());
@@ -1587,7 +1624,7 @@ test('WeChat and QQ can be switched on without channel configuration', async t =
   // Her browser and her use of the computer need nothing in the config: only the console's switches, and what this machine has.
   const limits = moduleLimits(), row = (why: string | undefined) => ({ available: !why, ...(why ? { reason: why } : {}), enabled: false, running: false });
   const desktopRow = { ...row(limits.desktop), ...(!limits.desktop && !foregroundSupported() ? { foregroundAvailable: false } : {}) };
-  assert.deepEqual((await consoleGet(routes, '/dsh-world/worlds/fish/console/snapshot')).modules, { listen: { enabled: false, running: false, checking: false }, wechat: { available: true, enabled: true, running: false }, qq: { available: true, enabled: false, running: false }, computer: row(limits.computer), desktop: desktopRow, inbox: { ...row(process.platform === 'win32' ? undefined : '信箱目前只支持 Windows。'), mode: 'blocklist', ignore: [...DEFAULT_INBOX_IGNORE], allow: [], custom: false, told: [] }, foreground: { available: false, enabled: false, running: false }, cottage: { available: false, enabled: false, running: false } });
+  assert.deepEqual((await consoleGet(routes, '/dsh-world/worlds/fish/console/snapshot')).modules, { listen: { enabled: false, running: false, checking: false }, wechat: { available: true, enabled: true, running: false }, qq: { available: true, enabled: false, running: false }, telegram: { available: false, enabled: false, running: false }, computer: row(limits.computer), desktop: desktopRow, inbox: { ...row(process.platform === 'win32' ? undefined : '信箱目前只支持 Windows。'), mode: 'blocklist', ignore: [...DEFAULT_INBOX_IGNORE], allow: [], custom: false, told: [] }, foreground: { available: false, enabled: false, running: false }, cottage: { available: false, enabled: false, running: false } });
   assert.equal((await routeCall(routes, '/dsh-world/worlds/fish', '/dsh-world/worlds/fish/console/modules', { 'x-dsh-world': '1', 'content-type': 'application/json' }, JSON.stringify({ qq: true }))).status, 200);
   const worldSettings = JSON.parse(await readFile(join(root, 'worlds/fish/world.json'), 'utf8'));
   assert.equal(worldSettings.wechatEnabled, true);
@@ -2189,11 +2226,11 @@ test('CfC native room writes exactly one pulse from a real private final DSH tur
     const prompt = textOf(request);
     if (prompt.includes('JSON Schema:') && prompt.includes('innerVoice')) {
       assert.equal(request.tools?.length ?? 0, 0);
-      if (prompt.includes('expectsReply')) {
+      if (prompt.includes('本轮对方说')) {
         chatPrivateCalls++;
-        yield* textResponse(JSON.stringify({ innerVoice: privateMarker, expectsReply: true }));
+        yield* textResponse(JSON.stringify({ innerVoice: privateMarker, reachLevel: 2, vLevel: 0, aLevel: 0 }));
       } else {
-        yield* textResponse(JSON.stringify({ innerVoice: '刚醒来打个招呼。' }));
+        yield* textResponse(JSON.stringify({ innerVoice: '刚醒来打个招呼。', reachLevel: 0, vLevel: 0, aLevel: 0 }));
       }
       return;
     }
@@ -2208,8 +2245,6 @@ test('CfC native room writes exactly one pulse from a real private final DSH tur
   const plugin = ctx.plugin(worldPlugin, { ...config, life: true, cfc: {
     experimental: true, enabled: true, observeOnly: false, innerVoice: true, moodPrompt: true,
     privateRoute: { provider: 'test', model: 'test', audited: true, finalOnly: true },
-    // Missing local model exercises the verified zero-pulse fallback, not a paid provider.
-    embedding: { modelPath: join(root, 'missing-local-embedding') },
   } });
   cleanup.push(() => plugin.dispose());
   await plugin.await();
@@ -2234,7 +2269,7 @@ test('CfC native room writes exactly one pulse from a real private final DSH tur
   const state = JSON.parse(rawState);
   assert.equal(state.pending.length, 0);
   assert.ok(state.waitingSince);
-  assert.equal(state.checkpoint.anchor.unansweredHookActive, true);
+  assert.equal(state.checkpoint.afterEvent.reply_expectation, undefined);
   assert.ok(!rawState.includes(privateMarker));
   assert.ok(!JSON.stringify(home.session.snapshotEvents(SessionLogOffset(0), SessionLogOffset(home.session.seq))).includes(privateMarker));
 });
@@ -2250,7 +2285,6 @@ test('hot-disabling VA-CfC withdraws an already queued cfc trigger without calli
   const plugin = ctx.plugin(worldPlugin, { ...config, life: true, cfc: {
     experimental: true, enabled: true, observeOnly: false, innerVoice: true, moodPrompt: true, proactive: true,
     privateRoute: { provider: 'test', model: 'test', audited: true, finalOnly: true },
-    embedding: { modelPath: join(root, 'missing-local-embedding') },
   } });
   cleanup.push(() => plugin.dispose());
   await plugin.await();

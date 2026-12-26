@@ -3,8 +3,11 @@ import {
   type ContentBlock, type GenerateOptions, type LlmResolvedModelInfo, type ReasoningEffortId,
   type ReplayEnvelope, type RequestMessage, type StreamChunk, type TokenUsage, type ToolCallBlock,
 } from '@deepseek-ai/dsh-llm';
+import { SessionId } from '@deepseek-ai/dsh-session';
 import type { AffectPulse } from './backends.ts';
 import { parseRole, roleInstruction, roleSchema } from './turn.ts';
+
+export const CFC_PRIVATE_SESSION_ID = SessionId('dsh-world-cfc');
 
 const maxOutputChars = 64 * 1024;
 const maxChunks = 32 * 1024;
@@ -19,6 +22,7 @@ function formatRoleInstruction(role: { instruction: string; schema: object }): s
 }
 
 export type CfcRoleOutput = ReturnType<typeof parseRole> & {
+  expectReply?: number;
   pulse?: AffectPulse;
   pulseDegraded?: boolean;
 };
@@ -217,7 +221,12 @@ export function createLockedDshPrivateHost(
       // Only the first chat step sees the preview. Preserve its tools, response format, errors (for host retry/logging), and replayState (e.g. Gemini thought_signature).
       const chunks = Reflect.apply(raw, runtime, [withThoughts(request, text, true)]) as AsyncIterable<StreamChunk>;
       for await (const chunk of chunks) {
-        yield chunk;
+        if (chunk.type !== 'finish') { yield chunk; continue; }
+        // Keep replayState on tool-calls turns so providers such as Gemini retain thought_signature
+        // for the next step; strip it on other finishes that may carry preview-bound metadata.
+        if (chunk.reason.kind === 'tool-calls') { yield chunk; continue; }
+        const { replayState: _replay, ...finish } = chunk;
+        yield finish;
       }
     },
     dispatch(request: GenerateOptions, role?: { instruction: string; schema: object }): AsyncIterable<StreamChunk> {
@@ -403,7 +412,10 @@ async function collectPrivate(
 export async function privateJson(host: CfcPrivateHost, request: GenerateOptions, instruction: string, schema: object,
   valid: () => boolean, spent: (usage: TokenUsage, model: string, provider?: string) => void): Promise<unknown> {
   if (!valid() || !host.supports(request.provider, request.model) || containsTools(request)) throw new Error('Private route unavailable');
-  const collected = await collectPrivate(host.dispatch(request, { instruction, schema }), valid);
+  // Providers such as opencode-go require a per-session routing header (e.g. x-opencode-session);
+  // private calls without a sessionId fail with HTTP 400 before producing JSON.
+  const routed = request.sessionId ? request : { ...request, sessionId: CFC_PRIVATE_SESSION_ID };
+  const collected = await collectPrivate(host.dispatch(routed, { instruction, schema }), valid);
   // Idempotent call-level accounting: record valid usage once even when truncated, aborted, or invalid JSON.
   if (collected.usage) spent(collected.usage, request.model, request.provider);
   if (collected.error) throw collected.error;

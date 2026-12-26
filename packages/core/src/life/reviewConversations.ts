@@ -4,7 +4,8 @@ import { formatLocalTime } from '../timeContext.ts';
 import type { ConversationRecord } from '../types.ts';
 import type { WorldNames } from '../worldPrompt.ts';
 import { appName, chatLabel, IDENTITY_HEADER_LINE } from '../channelIdentity.ts';
-import { replyWords } from '../channelDelivery.ts';
+import type { ChannelRegistry } from '../channelRegistry.ts';
+import { deliveryOf, replyWords } from '../channelDelivery.ts';
 import { ALARM_MARK } from './messages.ts';
 
 export const DEFAULT_REVIEW_CHAT_MAX_CHARS = 18_000;
@@ -28,6 +29,7 @@ export interface ReviewConversationOptions {
   partnerAccounts?: ReadonlySet<string>;
   presentMessageIds?: ReadonlySet<string>;
   channelOf?: (sessionId: string) => ReviewChannelMeta | undefined;
+  channels?: ChannelRegistry;
   maxChars?: number;
 }
 
@@ -72,7 +74,8 @@ function deliveryNote(delivery: ConversationRecord['wechatDelivery']): string {
 }
 
 function cleanDialogueText(record: ConversationRecord): string | undefined {
-  const raw = record.wechatDelivery ? replyWords(record) : record.content;
+  const delivery = deliveryOf(record);
+  const raw = delivery ? replyWords(record) : record.content;
   const trimmed = raw.trimStart();
   if (trimmed.startsWith(ALARM_MARK) || trimmed.startsWith(LEGACY_ALARM_MARK)) return undefined;
   const lines = raw.replace(/\r\n?/g, '\n').split('\n').filter(line => !IDENTITY_HEADER_LINE.test(line));
@@ -89,7 +92,7 @@ function cleanDialogueText(record: ConversationRecord): string | undefined {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   if (!cleaned) return undefined;
-  return cleaned + deliveryNote(record.wechatDelivery);
+  return cleaned + deliveryNote(delivery);
 }
 
 function isGroupHit(record: ConversationRecord, meta: ReviewChannelMeta, companionName: string): boolean {
@@ -192,10 +195,10 @@ export function formatReviewConversations(records: readonly ConversationRecord[]
     const venue = !meta?.channel
       ? (!options.homeSessionId || record.sourceSessionId === options.homeSessionId ? '家里' : `窗口 ${sessionMarker(record.sourceSessionId)}`)
       : meta.conversationType === 'group'
-        ? chatLabel(meta.channel, 'group', chats.get(meta.conversationId) || meta.conversationName || meta.conversationId)
+        ? chatLabel(meta.channel, 'group', chats.get(meta.conversationId) || meta.conversationName || meta.conversationId, options.channels)
         : partnerChat
-          ? appName(meta.channel)
-          : chatLabel(meta.channel, 'private', chats.get(meta.conversationId) || meta.conversationName || meta.conversationId);
+          ? appName(meta.channel, options.channels)
+          : chatLabel(meta.channel, 'private', chats.get(meta.conversationId) || meta.conversationName || meta.conversationId, options.channels);
     const speaker = record.role === 'assistant'
       ? options.names.companion
       : byPartner(record, meta)

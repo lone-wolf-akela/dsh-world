@@ -1,5 +1,6 @@
 import type { DreamFeedback } from '../cfc/dream.ts';
 import { validCfcHistoryRange, type CfcHistoryRange, type CfcHistoryResponse } from '../cfc/history.ts';
+import type { TrailPoint } from '../cfc/trail.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { jsonObject, knownHost, readBody, sendJson, type JsonResult } from '../http.ts';
 import { LEGACY_PERSONA_IDENTITY, PERSONA_LAYERS, type Persona } from '../persona.ts';
@@ -26,7 +27,7 @@ export { WRITE_HEADER };
 const MAX_BODY_BYTES = 64 * 1024;
 export interface ConsoleSources {
   snapshot(): Promise<unknown>;
-  cottageView?(): { name: string; running: boolean; homeSessionId: string | null; status: string; roomReady: boolean };
+  cottageView?(): { name: string; running: boolean; homeSessionId: string | null; status: string; roomReady: boolean; headerEntries?: { cottage: boolean; memory: boolean } };
   activity(day: string, outsideOnly: boolean): unknown;
   diary(date: string): string | undefined;
   diaryDates(before?: string): DiaryDatePage;
@@ -67,16 +68,16 @@ export interface ConsoleActions {
   cfcSetThresholds?(patch: { recall?: number | null; expression?: number | null }): Promise<string | undefined> | string | undefined;
   cfcClue?(ref: string, expiresMinutes: number): boolean;
   cfcRollback?(): boolean;
+  cfcResetDream?(): boolean;
   cfcFeedbackTargets?(): { id: string; action: 'followup' | 'recall' | 'expression'; deliveredAt: string }[];
+  cfcTrail?(): TrailPoint[];
   cfcFeedback?(id: string, value: Pick<DreamFeedback, 'source' | 'outcome' | 'valence' | 'arousal'>): boolean;
   cfcClearQuarantine?(id?: string): number;
   /** Run one action after the home goes idle, or return a refusal. */
   applyHome(action: HomeAction): string | undefined;
   restoreCompactionPreset(): Promise<void>;
-  prompts(): { persona: Persona; selfMaxChars: number; wikiCatalogMaxChars: number; worldPrompt: { text: string; custom: boolean } };
+  prompts(): { persona: Persona; selfMaxChars: number; wikiCatalogMaxChars: number; worldPrompt: { text: string; custom: boolean; managed?: boolean; legacyFiles?: string[] } };
   savePersona(persona: Partial<Persona>): void;
-  /** An empty text goes back to the shipped template. */
-  saveWorldPrompt(text: string): void;
   setSelfMaxChars(maxChars: number): number;
   setWikiCatalogMaxChars(maxChars: number): number;
   roomActivity?(client: string, sequence: number, active: boolean): void;
@@ -90,6 +91,10 @@ export interface ConsoleActions {
   setColdHours(hours: number | undefined): void;
   /** Whether automatic first-step memory lookup on trigger keywords runs (on unless turned off). */
   setAutoRecall?(on: boolean): void;
+  /** Visibility toggles for the top conversation header entries (`小屋` / `记忆`). */
+  setHeaderEntries?(patch: { cottage?: boolean; memory?: boolean }): { cottage: boolean; memory: boolean };
+  /** Anonymous usage telemetry toggle, notice dismissal, or ID rotation. */
+  setTelemetry?(patch: { enabled?: boolean; noticeDismissed?: boolean; resetId?: boolean }): unknown;
   setArchiveScope(scope: MemoryArchiveScope): boolean;
   setWorkspacePermission(permission: string): void;
   setModels?(patch: ModelSettingsPatch): Promise<ModelSettingsResult>;
@@ -99,10 +104,10 @@ export interface ConsoleActions {
   setSchedule(schedule: { review?: string | null; wake?: string | null }): void;
   /** A field left out stays as it is; null goes back to its default. */
   /**
-   * Turns the WeChat, QQ, computer, desktop, inbox and cottage modules on or off now,
+   * Turns the WeChat, QQ, Telegram, computer, desktop, inbox and cottage modules on or off now,
    * and foreground mode, which is never kept: on asks the partner for administrator rights. Returns why it cannot, or nothing.
    */
-  setModules?(modules: { listen?: boolean; wechat?: boolean; qq?: boolean; computer?: boolean; desktop?: boolean; foreground?: boolean; inbox?: boolean; cottage?: boolean }): Promise<string | { restartRequired: true; message: string } | undefined>;
+  setModules?(modules: { listen?: boolean; wechat?: boolean; qq?: boolean; telegram?: boolean; computer?: boolean; desktop?: boolean; foreground?: boolean; inbox?: boolean; cottage?: boolean }): Promise<string | { restartRequired: true; message: string } | undefined>;
   /** Brings her browser window forward (for scanning a login code); returns why it cannot, or nothing. */
   showComputer?(): Promise<string | undefined>;
   /** Installs her room page into the profile, or updates it to the version this plugin wants; returns why it could not, or nothing. */
@@ -205,6 +210,9 @@ async function write(actions: ConsoleActions, path: string, body: Record<string,
     case '/console/cfc/rollback':
       if (!actions.cfcRollback || (actions.cfcActive && !actions.cfcActive().dream)) return { status: 404, body: { error: 'CfC 夜训未开启' } };
       return actions.cfcRollback() ? ok() : { status: 409, body: { error: '世界未空闲或没有可回滚的权重' } };
+    case '/console/cfc/reset-dream':
+      if (!actions.cfcResetDream || (actions.cfcActive && !actions.cfcActive().dream)) return { status: 404, body: { error: 'CfC 夜训未开启' } };
+      return actions.cfcResetDream() ? ok() : { status: 409, body: { error: '世界未空闲或已是出厂基线' } };
     case '/console/cfc/quarantine/clear': {
       if (!actions.cfcClearQuarantine) return { status: 404, body: { error: 'VA-CfC 不可用' } };
       const id = typeof body?.id === 'string' && body.id.trim() ? body.id.trim() : undefined;
@@ -275,7 +283,7 @@ async function write(actions: ConsoleActions, path: string, body: Record<string,
     }
     case '/console/memory-block': {
       const limits = body?.limits;
-      if (limits !== null && !validMemoryBlockLimits(limits)) return bad(`笔记条数须为 0 到 ${NOTE_LINES} 的整数，原文轮数须为非负整数`);
+      if (limits !== null && !validMemoryBlockLimits(limits)) return bad(`笔记条数须为 0 到 ${NOTE_LINES} 的整数，原文条数须为非负整数`);
       actions.setMemoryBlock(limits ?? undefined);
       return ok();
     }
@@ -306,10 +314,10 @@ async function write(actions: ConsoleActions, path: string, body: Record<string,
     }
     case '/console/modules': {
       if (!actions.setModules) return { status: 404, body: { error: '当前版本未启用外部渠道模块' } };
-      const { listen, wechat, qq, computer, desktop, foreground, inbox, cottage } = body ?? {};
-      if (!optionalFlag(listen) || !optionalFlag(wechat) || !optionalFlag(qq) || !optionalFlag(computer) || !optionalFlag(desktop) || !optionalFlag(foreground) || !optionalFlag(inbox) || !optionalFlag(cottage)) return bad('模块开关必须是 true 或 false');
-      if ([listen, wechat, qq, computer, desktop, foreground, inbox, cottage].every(flag => flag === undefined)) return bad('nothing to change');
-      const refused = await actions.setModules({ ...(listen === undefined ? {} : { listen }), ...(wechat === undefined ? {} : { wechat }), ...(qq === undefined ? {} : { qq }), ...(computer === undefined ? {} : { computer }), ...(desktop === undefined ? {} : { desktop }), ...(foreground === undefined ? {} : { foreground }), ...(inbox === undefined ? {} : { inbox }), ...(cottage === undefined ? {} : { cottage }) });
+      const { listen, wechat, qq, telegram, computer, desktop, foreground, inbox, cottage } = body ?? {};
+      if (!optionalFlag(listen) || !optionalFlag(wechat) || !optionalFlag(qq) || !optionalFlag(telegram) || !optionalFlag(computer) || !optionalFlag(desktop) || !optionalFlag(foreground) || !optionalFlag(inbox) || !optionalFlag(cottage)) return bad('模块开关必须是 true 或 false');
+      if ([listen, wechat, qq, telegram, computer, desktop, foreground, inbox, cottage].every(flag => flag === undefined)) return bad('nothing to change');
+      const refused = await actions.setModules({ ...(listen === undefined ? {} : { listen }), ...(wechat === undefined ? {} : { wechat }), ...(qq === undefined ? {} : { qq }), ...(telegram === undefined ? {} : { telegram }), ...(computer === undefined ? {} : { computer }), ...(desktop === undefined ? {} : { desktop }), ...(foreground === undefined ? {} : { foreground }), ...(inbox === undefined ? {} : { inbox }), ...(cottage === undefined ? {} : { cottage }) });
       return typeof refused === 'string' ? bad(refused) : ok({ ok: true, ...refused });
     }
     case '/console/computer/open': {
@@ -334,6 +342,27 @@ async function write(actions: ConsoleActions, path: string, body: Record<string,
     case '/console/wechat-adapter': {
       if (!actions.restartWechatAdapter) return { status: 404, body: { error: '微信扩展未启用' } };
       return await actions.restartWechatAdapter() ? ok() : bad('适配器不是由插件管理的，请在配置里写 wechatAdapter');
+    }
+    case '/console/appearance': {
+      if (!actions.setHeaderEntries) return { status: 404, body: { error: 'not found' } };
+      const keys = Object.keys(body ?? {});
+      if (!keys.length || keys.some(key => key !== 'cottage' && key !== 'memory')) return bad('appearance 只能设置 cottage 或 memory');
+      const { cottage, memory } = body ?? {};
+      if (!optionalFlag(cottage) || !optionalFlag(memory)) return bad('入口显示开关必须是 true 或 false');
+      const patch = { ...(cottage === undefined ? {} : { cottage }), ...(memory === undefined ? {} : { memory }) };
+      return ok(actions.setHeaderEntries(patch));
+    }
+    case '/console/telemetry': {
+      if (!actions.setTelemetry) return { status: 404, body: { error: 'not found' } };
+      const keys = Object.keys(body ?? {});
+      if (!keys.length || keys.some(key => key !== 'enabled' && key !== 'noticeDismissed' && key !== 'resetId')) return bad('telemetry 只能设置 enabled、noticeDismissed 或 resetId');
+      const { enabled, noticeDismissed, resetId } = body ?? {};
+      if (!optionalFlag(enabled) || !optionalFlag(noticeDismissed) || !optionalFlag(resetId)) return bad('telemetry 开关必须是 true 或 false');
+      return ok(actions.setTelemetry({
+        ...(enabled === undefined ? {} : { enabled }),
+        ...(noticeDismissed === undefined ? {} : { noticeDismissed }),
+        ...(resetId === undefined ? {} : { resetId }),
+      }));
     }
     case '/console/archive-scope': {
       if (!validArchiveScope(body?.scope)) return bad('scope must be home or workspace');
@@ -395,7 +424,6 @@ async function write(actions: ConsoleActions, path: string, body: Record<string,
         return bad(errorText(error));
       }
     }
-    case '/console/world-prompt': { if (typeof body?.text !== 'string') return bad('text must be a string'); actions.saveWorldPrompt(body.text); return ok(); }
     case '/console/bridge': {
       if (!validBalconyPort(body?.port)) return bad('port 必须是 0 到 65535 之间的整数');
       if (!actions.setBridge) return bad('阳台不可用');
@@ -422,6 +450,7 @@ export async function handleConsole(prefix: string, sources: ConsoleSources, act
   if (request.method !== 'GET') return { status: 405, body: { error: 'method not allowed' }, headers: { allow: 'GET, POST' } };
   switch (path) {
     case '/console/snapshot': return ok(await sources.snapshot());
+    case '/console/cfc/trail': return actions.cfcTrail ? ok({ points: actions.cfcTrail() }) : { status: 404, body: { error: 'VA-CfC 不可用' } };
     case '/console/cfc/feedback': return actions.cfcFeedbackTargets && (!actions.cfcActive || actions.cfcActive().dream)
       ? ok({ deliveries: actions.cfcFeedbackTargets() }) : { status: 404, body: { error: 'CfC 夜训未开启' } };
     case '/console/cfc/history': {

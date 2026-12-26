@@ -4,12 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createAssistantMessage, createUserMessage, LlmRuntime, markAgentLoopRequest, ToolCallId, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm';
+import { SessionId } from '@deepseek-ai/dsh-session';
 import { createCfcDeliveryLedger, type CfcDeliveryState } from 'dsh-world-core/internal/cfc/delivery';
 import { createCfcDream, type DreamEvidence, type DreamState } from 'dsh-world-core/internal/cfc/dream';
-import { acquireSharedQwenEmbedding, closeAllSharedQwenEmbeddings, createQwenEmbedding } from 'dsh-world-core/internal/cfc/embedding';
 import { VACfCEngineV3TS } from 'dsh-world-core/internal/cfc/engine';
 import { createWorldClock } from 'dsh-world-core/internal/cfc/lifecycle';
 import {
+  CFC_PRIVATE_SESSION_ID,
   privateJson,
   projectPrivateRoleMessages,
   resolvePrivateCallControls,
@@ -31,8 +32,12 @@ import { createWorldCfcController } from 'dsh-world-core/internal/senses/cfc/con
 import { createCfcInstaller } from 'dsh-world-core/internal/senses/cfc/installer';
 import { CoreConfigSchema } from 'dsh-world-core/internal/coreApp';
 import { createWorldSwitch } from 'dsh-world-core/internal/worldSwitch';
+import { createArchiveStore } from 'dsh-world-core/internal/store';
+import { createWorldRuntime } from 'dsh-world-core/internal/runtime';
+import { createInlineAffectScorer } from 'dsh-world-core/internal/cfc/inlineScorer';
+import { channelOutgoingMessage } from 'dsh-world-core/internal/channelDelivery';
+import { defineTool } from '@deepseek-ai/dsh-tools';
 import { hostFixture, textResponse } from './hostFixture.ts';
-import { createQqNativeModule, type QqNativeConfig, type QqTransport, type QqTransportOptions } from '../src/ecosystem/qq-native/index.ts';
 
 const text = (s: string) => [{ type: 'text' as const, text: s }];
 
@@ -192,11 +197,13 @@ test('engine handles UTC Z timezone conversion, preserves thought across schedul
   assert.deepEqual(reloaded.dumpState().thought, dumped.thought);
 });
 
-test('lossless weightsId migration preserves hidden state h and waitingSince from legacy combined v4 hash', async t => {
+test('lossless weightsId migration preserves hidden state h and waitingSince from legacy combined v4.1 hash', async t => {
   const worldDir = mkdtempSync(join(tmpdir(), 'dsh-cfc-migrate-'));
   t.after(() => rmSync(worldDir, { recursive: true, force: true }));
-  const { engine: weights, engineWeightsId } = loadEngineWeights();
-  assert.equal(engineWeightsId, OFFICIAL_V4_ENGINE_SHA256);
+  const v41Dir = [join('..', 'va-cfc', 'v4_1', 'weights'), join('..', 'VA-CFC', 'v4_1', 'weights')]
+    .find(d => existsSync(join(d, 'va_cfc_v4_weights.json')));
+  if (!v41Dir) return;
+  const { engine: weights, engineWeightsId } = loadEngineWeights(v41Dir);
 
   const seed = new VACfCEngineV3TS(weights, undefined, undefined, 'Asia/Shanghai');
   seed.onEvent({ type: 'self_emotional_hook', ts: '2026-12-17T10:00:00+08:00', pulse_v: 0.7, pulse_a: 0.6 });
@@ -226,7 +233,7 @@ test('lossless weightsId migration preserves hidden state h and waitingSince fro
 
   const faults: string[] = [];
   const cfc = createWorldCfc({
-    worldId: 'fish', worldDir, timeZone: 'Asia/Shanghai',
+    worldId: 'fish', worldDir, weightsDir: v41Dir, timeZone: 'Asia/Shanghai',
     observeOnly: false, moodPrompt: true,
     now: () => new Date('2026-12-17T02:10:00.000Z'), // 10:10+08:00
     alarm: () => ({}),
@@ -236,8 +243,8 @@ test('lossless weightsId migration preserves hidden state h and waitingSince fro
   cfc.stop();
 
   const migrated = JSON.parse(readFileSync(statePath, 'utf8')) as CfcDeliveryState;
-  assert.equal(migrated.weightsId, OFFICIAL_V4_ENGINE_SHA256);
-  assert.equal(migrated.checkpoint?.weightsId, OFFICIAL_V4_ENGINE_SHA256);
+  assert.equal(migrated.weightsId, engineWeightsId);
+  assert.equal(migrated.checkpoint?.weightsId, engineWeightsId);
   assert.deepEqual(migrated.checkpoint?.anchor.h, savedAnchor.h, 'hidden state h must survive weightsId split migration');
   assert.equal(migrated.waitingSince, '2026-12-17T10:00:00+08:00');
   assert.equal(migrated.revision, 7);
@@ -245,7 +252,7 @@ test('lossless weightsId migration preserves hidden state h and waitingSince fro
 });
 
 test('delivery unknown quarantining keeps observations flowing, blocks duplicate claims, and expires as expired_unknown', () => {
-  const { engine, weightsId } = createCfcSdk(undefined, undefined, undefined, { loadHead: false, timeZone: 'Asia/Shanghai' });
+  const { engine, weightsId } = createCfcSdk(undefined, undefined, undefined, { timeZone: 'Asia/Shanghai' });
   let clockIso = '2026-12-17T10:00:00+08:00';
   let stored: CfcDeliveryState | undefined;
   const ledger = createCfcDeliveryLedger({
@@ -427,7 +434,7 @@ test('privateOutput projects tool history, avoids output double-count within 64K
 });
 
 test('lifecycle clamps NTP clock rollbacks without throwing', () => {
-  const { engine, weightsId } = createCfcSdk(undefined, undefined, undefined, { loadHead: false, timeZone: 'Asia/Shanghai' });
+  const { engine, weightsId } = createCfcSdk(undefined, undefined, undefined, { timeZone: 'Asia/Shanghai' });
   let nowIso = '2026-12-17T12:00:00+08:00';
   let saved: unknown;
   const lcFaults: unknown[] = [];
@@ -455,7 +462,7 @@ test('lifecycle clamps NTP clock rollbacks without throwing', () => {
 });
 
 test('dream accepts expression feedback, quarantines poisoned items after 3 rejections, and verifies engineWeightsId', async () => {
-  const { engine, weightsId } = createCfcSdk(undefined, undefined, undefined, { loadHead: false, timeZone: 'Asia/Shanghai' });
+  const { engine, weightsId } = createCfcSdk(undefined, undefined, undefined, { timeZone: 'Asia/Shanghai' });
   engine.onEvent({ type: 'partner_reply', ts: '2026-12-17T10:00:00+08:00', pulse_v: 0.3, pulse_a: 0.2 });
   const anchor = engine.dumpState();
   let state: DreamState | undefined;
@@ -489,89 +496,6 @@ test('dream accepts expression feedback, quarantines poisoned items after 3 reje
   assert.equal(trainCalls, 3);
   assert.equal(state?.pending.length, 0, 'item failing 3 times must be quarantined');
   assert.equal(state?.quarantined?.length, 1);
-});
-
-test('embedding keeps warm worker alive across single-request abort and shares pooled workers across worlds', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'dsh-cfc-embed-pool-'));
-  t.after(() => {
-    closeAllSharedQwenEmbeddings();
-    rmSync(dir, { recursive: true, force: true });
-  });
-  const fakeScript = join(dir, 'fake_worker.py');
-  writeFileSync(fakeScript, [
-    'import json, math, os, sys, time',
-    'pid = os.getpid()',
-    'x = float((pid % 900) + 50) / 1000.0',
-    'y = math.sqrt(max(0.0, 1.0 - x * x))',
-    'for line in sys.stdin:',
-    '  req = json.loads(line)',
-    '  if "slow" in req.get("prefix", "") + req.get("suffix", "") + req.get("previous", ""):',
-    '    time.sleep(0.15)',
-    '  vec = [x, y] + [0.0] * 126',
-    '  sys.stdout.write(json.dumps({"id": req.get("id"), "vector": vec}) + "\\n")',
-    '  sys.stdout.flush()',
-  ].join('\n'));
-
-  const emb = createQwenEmbedding({ modelPath: dir, workerPath: fakeScript, pythonPath: process.platform === 'win32' ? 'python' : 'python3', coldStartTimeoutMs: 5000, timeoutMs: 5000 });
-  t.after(() => emb.close());
-  const fmt = (_p: string, c: string) => c;
-  const v1 = await emb.embedPair('', 'fast1', fmt);
-  const abortCtrl = new AbortController();
-  const slowPromise = emb.embedPair('', 'slow', fmt, abortCtrl.signal);
-  setTimeout(() => abortCtrl.abort(), 30);
-  await assert.rejects(slowPromise, /cancelled|abort/i);
-  const v2 = await emb.embedPair('', 'fast2', fmt);
-  assert.equal(v2[0], v1[0], 'warm worker PID must stay identical after single-request abort');
-
-  const h1 = acquireSharedQwenEmbedding({ modelPath: dir, workerPath: fakeScript, pythonPath: process.platform === 'win32' ? 'python' : 'python3' });
-  const h2 = acquireSharedQwenEmbedding({ modelPath: dir, workerPath: fakeScript, pythonPath: process.platform === 'win32' ? 'python' : 'python3' });
-  const p1 = await h1.embedPair('', 'a', fmt);
-  const p2 = await h2.embedPair('', 'b', fmt);
-  assert.equal(p1[0], p2[0], 'shared pool must reuse the same worker across worlds');
-  h1.close();
-  const p3 = await h2.embedPair('', 'c', fmt);
-  assert.equal(p3[0], p1[0], 'closing first handle must keep shared worker alive for second handle');
-  h2.close();
-});
-
-test('qq-native persists durable cfcSend proofs across restarts', async t => {
-  const { ctx, root } = await hostFixture(t, () => textResponse('unused'));
-  const sent: Array<{ to: string; text: string }> = [];
-  const makeTransport = (_opts: QqTransportOptions): QqTransport => ({
-    async start() {},
-    async stop() {},
-    getState: () => 'online',
-    async sendGroup() { return { messageId: 'g1' }; },
-    async sendPrivate(userId: string, body: string) { sent.push({ to: userId, text: body }); return { messageId: 'm42' }; },
-  });
-  const cfg = (): QqNativeConfig => ({
-    enabled: true, wsUrl: 'ws://127.0.0.1:1', accessToken: '',
-    allowPrivate: ['3475994805'], ownerQQ: '3475994805', allowGroups: [],
-    autoReply: true, contextMessages: 3, batchQuietMs: 0, mutedUntil: '',
-    forwardOwn: true, aliases: {}, bindHomeSession: 'none',
-    groupTrigger: 'mention', groupTriggers: {}, groupKeywords: [],
-  });
-  const quiet = { info() {}, warn() {}, error() {} };
-  const stateFile = join(root, 'qq-native.json');
-  const mod1 = createQqNativeModule({
-    ctx, stateFile, roomDir: root, config: cfg,
-    logger: quiet, transport: makeTransport,
-    home: async () => assert.fail('unused'),
-  });
-  await mod1.start();
-  const res = await mod1.cfcSend({ target: '3475994805', transportId: 'cfc-tx-1', bodyDigest: 'hash1' }, '想你了', new AbortController().signal);
-  assert.equal(res, 'sent');
-  assert.equal(sent.length, 1);
-  assert.equal(mod1.cfcProof('cfc-tx-1', '3475994805'), 'sent');
-  await mod1.stop();
-
-  const mod2 = createQqNativeModule({
-    ctx, stateFile, roomDir: root, config: cfg,
-    logger: quiet, transport: makeTransport,
-    home: async () => assert.fail('unused'),
-  });
-  assert.equal(mod2.cfcProof('cfc-tx-1', '3475994805'), 'sent');
-  assert.equal(mod2.cfcProof('cfc-tx-1', 'wrong-target'), undefined);
 });
 
 test('priceUsage distinguishes DeepSeek, zero-cost local providers, and unknownPrice external models', () => {
@@ -631,7 +555,7 @@ test('CoreConfigSchema preserves omitted cfc overrides so console toggle activat
 });
 
 test('delivery recover() quarantines crashed dispatching entries so pending() unblocks and timeout expires them', () => {
-  const { engine, weightsId } = createCfcSdk(undefined, undefined, undefined, { loadHead: false, timeZone: 'Asia/Shanghai' });
+  const { engine, weightsId } = createCfcSdk(undefined, undefined, undefined, { timeZone: 'Asia/Shanghai' });
   let clockIso = '2026-12-17T10:00:00+08:00';
   let stored: CfcDeliveryState | undefined;
   const makeLedger = () => createCfcDeliveryLedger({
@@ -671,10 +595,10 @@ test('installer clears inflight cleanly after queued install short-circuits on r
   let verifyCalls = 0;
   const inst = createCfcInstaller({
     sharedDir,
-    verifyReady: async () => {
+    verifyWeights: async () => {
       verifyCalls++;
       await new Promise(r => setTimeout(r, 20));
-      return { ready: true as const, modelPath: join(sharedDir, 'm'), pythonPath: 'py', weightsDir: join(sharedDir, 'w'), source: 'shared' as const };
+      return { ready: true as const, weightsDir: join(sharedDir, 'w'), source: 'shared' as const };
     },
   });
   t.after(() => inst.dispose());
@@ -709,20 +633,49 @@ test('privateJson records usage even when cancellation races with the final usag
   assert.deepEqual(spent, [{ inputTokens: 21, outputTokens: 9 }]);
 });
 
+test('privateJson supplies a fallback sessionId when omitted and preserves an explicit one', async () => {
+  const seen: Array<string | undefined> = [];
+  const host: CfcPrivateHost = {
+    protocol: 'dsh-world-cfc-private-v1',
+    finalOnly: true,
+    supports: () => true,
+    async *dispatch(request) {
+      seen.push(request.sessionId);
+      yield { type: 'block-start', index: 0, blockType: 'text' };
+      yield { type: 'text-delta', index: 0, text: '{"ok":true}' };
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    },
+  };
+  await privateJson(
+    host,
+    { provider: 'opencode-go', model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: text('hi') }], signal: new AbortController().signal },
+    'inst', {}, () => true, () => {},
+  );
+  await privateJson(
+    host,
+    { provider: 'opencode-go', model: 'deepseek-v4.1-flash', sessionId: SessionId('home-123'), messages: [{ role: 'user', content: text('hi') }], signal: new AbortController().signal },
+    'inst', {}, () => true, () => {},
+  );
+  assert.deepEqual(seen, [CFC_PRIVATE_SESSION_ID, 'home-123']);
+});
+
 test('lossless weightsId migration preserves non-empty Dream active version and snapshots', async t => {
   const worldDir = mkdtempSync(join(tmpdir(), 'dsh-cfc-mig-dream-'));
   t.after(() => rmSync(worldDir, { recursive: true, force: true }));
+  const v41Dir = [join('..', 'va-cfc', 'v4_1', 'weights'), join('..', 'VA-CFC', 'v4_1', 'weights')]
+    .find(d => existsSync(join(d, 'va_cfc_v4_weights.json')));
+  if (!v41Dir) return;
   const { dreamVersion } = await import('dsh-world-core/internal/cfc/dreamTrainer');
-  const { engine: weights } = loadEngineWeights();
+  const { engine: weights, engineWeightsId } = loadEngineWeights(v41Dir);
   const aBias = weights.weights['affect_head.3.bias'] as number[];
   const uBias = weights.weights['urge_head.3.bias'] as number[];
   const validDreamVer = dreamVersion(
     [aBias[0]! + 0.01, aBias[1]!, uBias[0]! + 0.01, uBias[1]!],
-    OFFICIAL_V4_ENGINE_SHA256,
+    engineWeightsId,
   );
   const prevDreamVer = dreamVersion(
     [aBias[0]! - 0.01, aBias[1]!, uBias[0]!, uBias[1]! - 0.01],
-    OFFICIAL_V4_ENGINE_SHA256,
+    engineWeightsId,
   );
   const seed = new VACfCEngineV3TS(weights, undefined, undefined, 'Asia/Shanghai');
   seed.onEvent({ type: 'partner_reply', ts: '2026-12-17T10:00:00+08:00', pulse_v: 0.4, pulse_a: 0.2 });
@@ -735,7 +688,7 @@ test('lossless weightsId migration preserves non-empty Dream active version and 
     dream: { active: validDreamVer, snapshots: [null, prevDreamVer], pending: [], seen: [] },
   }));
   const cfc = createWorldCfc({
-    worldId: 'fish', worldDir, timeZone: 'Asia/Shanghai', observeOnly: false, moodPrompt: true,
+    worldId: 'fish', worldDir, weightsDir: v41Dir, timeZone: 'Asia/Shanghai', observeOnly: false, moodPrompt: true,
     now: () => new Date('2026-12-17T02:10:00.000Z'), alarm: () => ({}),
     dreamIdle: () => true,
     fault: slot => assert.fail(`unexpected fault: ${slot}`),
@@ -743,7 +696,7 @@ test('lossless weightsId migration preserves non-empty Dream active version and 
   assert.ok(cfc.start());
   cfc.stop();
   const migrated = JSON.parse(readFileSync(statePath, 'utf8'));
-  assert.equal(migrated.weightsId, OFFICIAL_V4_ENGINE_SHA256);
+  assert.equal(migrated.weightsId, engineWeightsId);
   assert.equal(migrated.dream?.active?.id, validDreamVer.id, 'valid Dream active version must survive lossless weightsId migration');
   assert.equal(migrated.dream?.snapshots?.[0], null);
   assert.equal(migrated.dream?.snapshots?.[1]?.id, prevDreamVer.id, 'non-null Dream snapshot version must survive lossless weightsId migration');
@@ -805,4 +758,225 @@ test('legacy privateRoute consent never transfers to a different homeRoute on en
   assert.equal(power.isCfcRouteAudited('new', 'B'), true);
   assert.equal(ctrl.snapshot(true).enabled, true);
   assert.equal(ctrl.snapshot(true).routeAudited, true);
+});
+
+test('CfC proactive trigger runs as a normal tool-enabled turn, settles sent before observeOutput, and cancels on partner input', async t => {
+  const seenToolNames: string[][] = [];
+  const { ctx, root, cleanup } = await hostFixture(t, request => {
+    seenToolNames.push((request.tools ?? []).map(tool => tool.name));
+    return textResponse('我想起来一件事，去 QQ 跟你说。');
+  });
+  const config = { worldId: 'fish', agentPreset: 'test', timeZone: 'UTC', archiveScope: 'home' as const };
+  const store = createArchiveStore({ ...config, root });
+  cleanup.push(() => store.close());
+  const { agent: home } = await ctx.agents.create({
+    sessionId: SessionId('home'),
+    meta: { agentPreset: config.agentPreset, cwd: root },
+    agentOptions: { provider: 'test', model: 'test' },
+  });
+  home.ctx.tools.register(defineTool({ name: 'qq_send', description: 'send', parameters: {}, output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute: async () => 'ok' }));
+  const events: string[] = [];
+  const host: CfcPrivateHost = {
+    protocol: 'dsh-world-cfc-private-v1',
+    supports: () => true,
+    async *dispatch() {},
+  };
+  const runtime = createWorldRuntime(ctx, config, store, {
+    prompt: { names: { companion: '鱼', partner: '我' } },
+    isHome: id => id === home.id,
+    archiveSession: id => id === home.id,
+    cfcHost: host,
+    cfcHostActive: () => true,
+    cfc: {
+      startTrigger: id => { events.push(`start:${id}`); return true; },
+      settleTrigger: (id, outcome) => { events.push(`settle:${id}:${outcome}`); },
+      cancelTrigger: id => { events.push(`cancel:${id}`); },
+      observeOutput: input => { events.push(`observe:${input.kind}:${Boolean(input.replyText)}`); return true; },
+    },
+  });
+  cleanup.push(() => runtime.stop());
+  await runtime.start();
+  home.followup(createUserMessage({
+    source: { kind: 'dsh-world-cfc-trigger', worldId: 'fish', sessionId: home.id, triggerId: 'trig-ok' },
+    content: text('此刻想找对方说句话。'),
+  }));
+  await home.whenIdle();
+  assert.deepEqual(events, ['start:trig-ok', 'observe:proactive:true']);
+  assert.deepEqual(seenToolNames, [['qq_send']]);
+
+  events.length = 0;
+  home.inject(createUserMessage({
+    source: { kind: 'dsh-world-cfc-trigger', worldId: 'fish', sessionId: home.id, triggerId: 'trig-race' },
+    content: text('另一条主动念头。'),
+  }));
+  home.followup(createUserMessage({
+    source: { kind: 'user' },
+    content: text('我刚回来'),
+  }));
+  await home.whenIdle();
+  assert.equal(events.includes('cancel:trig-race'), true);
+  assert.equal(events.includes('settle:trig-race:sent'), false);
+});
+
+test('CfC proactive turn that only speaks via channel-outgoing still settles sent and runs observeOutput', async t => {
+  const { ctx, root, cleanup } = await hostFixture(t, async function* (request): AsyncIterable<StreamChunk> {
+    const called = request.messages.some(m => m.role === 'tool');
+    if (!called) {
+      yield { type: 'block-start', index: 0, blockType: 'tool-call' };
+      yield { type: 'tool-call-delta', index: 0, id: ToolCallId('tc-1'), name: 'qq_send', argumentsDelta: '{}' };
+      yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('tc-1'), name: 'qq_send', arguments: '{}' } };
+      yield { type: 'finish', reason: { kind: 'tool-calls' } };
+      return;
+    }
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  });
+  const config = { worldId: 'fish', agentPreset: 'test', timeZone: 'UTC', archiveScope: 'home' as const };
+  const store = createArchiveStore({ ...config, root });
+  cleanup.push(() => store.close());
+  const { agent: home } = await ctx.agents.create({
+    sessionId: SessionId('home'),
+    meta: { agentPreset: config.agentPreset, cwd: root },
+    agentOptions: { provider: 'test', model: 'test' },
+  });
+  home.ctx.tools.register(defineTool({
+    name: 'qq_send', description: 'send', parameters: {},
+    output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+    execute: async (_args, context) => {
+      context.deferContext(channelOutgoingMessage({
+        worldId: 'fish',
+        identity: { channel: 'qq', accountId: 'bot', conversationId: '100', conversationType: 'private', speakerId: 'qq:100' },
+        messages: [{ type: 'text', text: '刚想起一件事，在 QQ 告诉你。' }],
+        delivery: { status: 'sent', confirmed: 1, total: 1 },
+        note: 'QQ 已发送',
+      }));
+      return 'ok';
+    },
+  }));
+  const events: string[] = [];
+  const host: CfcPrivateHost = { protocol: 'dsh-world-cfc-private-v1', supports: () => true, async *dispatch() {} };
+  const runtime = createWorldRuntime(ctx, config, store, {
+    prompt: { names: { companion: '鱼', partner: '我' } },
+    isHome: id => id === home.id,
+    archiveSession: id => id === home.id,
+    cfcHost: host,
+    cfcHostActive: () => true,
+    cfc: {
+      startTrigger: id => { events.push(`start:${id}`); return true; },
+      settleTrigger: (id, outcome) => { events.push(`settle:${id}:${outcome}`); },
+      observeOutput: input => { events.push(`observe:${input.kind}:${input.replyText}`); return true; },
+    },
+  });
+  cleanup.push(() => runtime.stop());
+  await runtime.start();
+  home.followup(createUserMessage({
+    source: { kind: 'dsh-world-cfc-trigger', worldId: 'fish', sessionId: home.id, triggerId: 'trig-qq' },
+    content: text('想跟对方说句话。'),
+  }));
+  await home.whenIdle();
+  assert.deepEqual(events, ['start:trig-qq', 'observe:proactive:刚想起一件事，在 QQ 告诉你。']);
+});
+
+test('createWorldCfc settleTrigger clears pending on silent, handles post-send allow=false race, and records Dream experiences', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-cfc-settle-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const weightsDir = join(dir, 'weights');
+  mkdirSync(weightsDir, { recursive: true });
+  const zeros = (r: number, c: number) => Array.from({ length: r }, () => new Array(c).fill(0));
+  const ones = (n: number) => new Array(n).fill(1);
+  const vec = (n: number, v = 0) => new Array(n).fill(v);
+  // Minimal valid v4.2 weight fixture (hidden_dim=2, backbone_units=2) with high reply_expectation & expression_urge.
+  writeFileSync(join(weightsDir, 'va_cfc_v4_weights.json'), JSON.stringify({
+    version: 'v4.2-test',
+    input_dim: 12,
+    hidden_dim: 2,
+    backbone_units: 2,
+    thr_expression: 0.45,
+    thr_reflection: 0.95,
+    sleep_window_local: ['00:00', '07:00'],
+    weights: {
+      'cell.backbone.0.weight': zeros(2, 14),
+      'cell.backbone.0.bias': vec(2, 0),
+      'cell.backbone.1.weight': ones(2),
+      'cell.backbone.1.bias': vec(2, 0),
+      'cell.ff1.weight': zeros(2, 2),
+      'cell.ff1.bias': vec(2, 0),
+      'cell.ff2.weight': zeros(2, 2),
+      'cell.ff2.bias': vec(2, 0),
+      'cell.time_a.weight': zeros(2, 2),
+      'cell.time_a.bias': vec(2, 0),
+      'cell.time_b.weight': zeros(2, 2),
+      'cell.time_b.bias': vec(2, 0),
+      'affect_head.0.weight': zeros(2, 2),
+      'affect_head.0.bias': vec(2, 0),
+      'affect_head.1.weight': ones(2),
+      'affect_head.1.bias': vec(2, 0),
+      'affect_head.3.weight': zeros(2, 2),
+      'affect_head.3.bias': [0, 0],
+      'expect_head.0.weight': zeros(2, 2),
+      'expect_head.0.bias': vec(2, 0),
+      'expect_head.1.weight': ones(2),
+      'expect_head.1.bias': vec(2, 0),
+      'expect_head.3.weight': zeros(1, 2),
+      'expect_head.3.bias': [2.0],
+      'urge_head.0.weight': zeros(2, 8),
+      'urge_head.0.bias': vec(2, 0),
+      'urge_head.1.weight': ones(2),
+      'urge_head.1.bias': vec(2, 0),
+      'urge_head.3.weight': zeros(2, 2),
+      'urge_head.3.bias': [2.0, -3.0],
+    },
+  }));
+  let clockMs = Date.parse('2026-12-25T10:00:00+08:00');
+  let allowWake = true;
+  const enqueued: string[] = [];
+  const cfc = createWorldCfc({
+    worldId: 'w', worldDir: dir, weightsDir, timeZone: 'Asia/Shanghai',
+    observeOnly: false, moodPrompt: true,
+    inlineScorer: createInlineAffectScorer(),
+    now: () => new Date(clockMs),
+    alarm: () => ({ running: false }),
+    dreamIdle: () => true,
+    proactive: () => ({
+      homeSessionId: 'home',
+      allow: () => allowWake,
+      enqueue: id => { enqueued.push(id); return true; },
+    }),
+    fault: code => assert.fail(`unexpected fault: ${code}`),
+  });
+  const owner = cfc.start();
+  assert.ok(owner);
+  t.after(() => cfc.stop());
+
+  const nextEnqueued = async (): Promise<string> => {
+    for (let i = 0; i < 60 && enqueued.length === 0; i++) await new Promise(r => setTimeout(r, 30));
+    assert.equal(enqueued.length, 1);
+    return enqueued.shift()!;
+  };
+
+  // 1. Seed a hook and wait for proactive trigger -> settle as SILENT must clear pending & record proactive-silent.
+  assert.equal(cfc.event(owner, { ts: '2026-12-25T10:00:00+08:00', type: 'self_emotional_hook', expect_reply: 0.8 }), true);
+  clockMs = Date.parse('2026-12-25T10:30:00+08:00');
+  const trig1 = await nextEnqueued();
+  assert.equal(cfc.startTrigger(trig1), true);
+  cfc.settleTrigger(trig1, 'silent');
+  const state1 = JSON.parse(readFileSync(join(dir, 'cfc', 'state.json'), 'utf8'));
+  assert.equal(state1.pending.length, 0, 'silent settle must never wedge ledger.pending');
+  assert.equal(state1.terminal.at(-1)?.status, 'silent');
+  assert.ok(state1.dream?.experiences?.some((e: { source: string; target: { expression?: number; expect?: number } }) =>
+    e.source === 'proactive-silent' && e.target.expression === 0.14 && e.target.expect === 0.15));
+
+  // 2. Partner arrives, new hook -> trigger fires -> allow flips false before turn/end -> settle SENT must still commit & record proactive-sent!
+  clockMs = Date.parse('2026-12-25T11:00:00+08:00');
+  cfc.partnerArrived();
+  assert.equal(cfc.event(owner, { ts: '2026-12-25T11:00:00+08:00', type: 'self_emotional_hook', expect_reply: 0.9 }), true);
+  clockMs = Date.parse('2026-12-25T11:30:00+08:00');
+  const trig2 = await nextEnqueued();
+  assert.equal(cfc.startTrigger(trig2), true);
+  allowWake = false; // e.g. sleep window / budget / queued input arrived while reply was finishing
+  cfc.settleTrigger(trig2, 'sent');
+  const state2 = JSON.parse(readFileSync(join(dir, 'cfc', 'state.json'), 'utf8'));
+  assert.equal(state2.pending.length, 0);
+  assert.equal(state2.terminal.at(-1)?.status, 'sent', 'already-sent reply must settle sent even if allow(true) turned false before turn/end');
+  assert.ok(state2.dream?.experiences?.some((e: { source: string; target: { expression?: number } }) =>
+    e.source === 'proactive-sent' && e.target.expression === 0.8));
 });

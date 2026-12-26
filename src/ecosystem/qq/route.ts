@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { jsonObject, knownHost, readBody, sendJson, type JsonResult } from 'dsh-world-core/internal/http';
 import { MAX_BATCH_MS } from '../qq-native/batch.ts';
+import { MAX_QQ_REPLY_TIMEOUT_MS, MIN_QQ_REPLY_TIMEOUT_MS } from '../qq-native/home.ts';
 
 /**
  * The QQ module's few doors, on the same webServer as the console. The `…/qq` prefix is never eaten
@@ -34,12 +35,14 @@ export interface NativePatch {
   allowPrivate?: string[];
   allowGroups?: string[];
   batchQuietMs?: number;
+  replyTimeoutMs?: number;
   groupTrigger?: 'mention' | 'all';
   groupTriggers?: Record<string, 'mention' | 'all'>;
   groupKeywords?: string[];
   forwardOwn?: boolean;
   ownerAlwaysReply?: boolean;
   splitSentences?: boolean;
+  qzoneWatch?: boolean;
   aliases?: Record<string, string>;
   wsUrl?: string;
   accessToken?: string;
@@ -134,6 +137,11 @@ async function write(path: string, body: Record<string, unknown> | undefined, se
         if (typeof ms !== 'number' || !Number.isInteger(ms) || ms < 0 || ms > MAX_BATCH_MS) return bad(`batchQuietMs 要是 0 到 ${MAX_BATCH_MS} 之间的整数（毫秒）`);
         patch.batchQuietMs = ms;
       }
+      if (body?.replyTimeoutMs !== undefined) {
+        const ms = body.replyTimeoutMs;
+        if (typeof ms !== 'number' || !Number.isInteger(ms) || ms < MIN_QQ_REPLY_TIMEOUT_MS || ms > MAX_QQ_REPLY_TIMEOUT_MS) return bad(`replyTimeoutMs 要是 ${MIN_QQ_REPLY_TIMEOUT_MS} 到 ${MAX_QQ_REPLY_TIMEOUT_MS} 之间的整数（毫秒）`);
+        patch.replyTimeoutMs = ms;
+      }
       if (body?.groupTriggers !== undefined) {
         const map = groupTriggers(body.groupTriggers, 'groupTriggers');
         if (typeof map === 'string') return bad(map);
@@ -151,6 +159,10 @@ async function write(path: string, body: Record<string, unknown> | undefined, se
       if (body?.ownerAlwaysReply !== undefined) {
         if (typeof body.ownerAlwaysReply !== 'boolean') return bad('ownerAlwaysReply 要是一个开关（true 开、false 关）');
         patch.ownerAlwaysReply = body.ownerAlwaysReply;
+      }
+      if (body?.qzoneWatch !== undefined) {
+        if (typeof body.qzoneWatch !== 'boolean' || Object.keys(body).length !== 1) return bad('请单独指定 QQ 空间监听开关');
+        return ok(setNative({ qzoneWatch: body.qzoneWatch }));
       }
       if (body?.splitSentences !== undefined) {
         if (typeof body.splitSentences !== 'boolean') return bad('splitSentences 要是一个开关（true 开、false 关）');

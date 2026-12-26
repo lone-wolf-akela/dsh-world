@@ -592,7 +592,7 @@ test('the memory card saves independent block limits and cold-session hours', as
     return typeof el.type === 'function' ? expand(el.type({ ...el.props, children: el.children })) : [el, ...el.children.flatMap(expand)];
   };
   const text = (value: unknown): string => Array.isArray(value) ? value.map(text).join('') : value && typeof value === 'object' ? text((value as El).children) : value == null || typeof value === 'boolean' ? '' : String(value);
-  const mem = { turns: 3, windowTurns: 100, block: { limits: { notes: 50, turns: 50 }, maxNotes: 80, custom: false }, notes: { file: 'room/note.md', inBlock: 4 }, coldHours: 24, archiveScope: 'workspace', selectedArchiveScope: 'workspace', approxTokens: 10, records: 3, sessions: 1 };
+  const mem = { turns: 3, windowTurns: 100, chatChars: 1200, catalogChars: 300, notesChars: 500, block: { limits: { notes: 50, turns: 50 }, maxNotes: 80, custom: false }, notes: { file: 'room/note.md', inBlock: 4 }, coldHours: 24, archiveScope: 'workspace', selectedArchiveScope: 'workspace', approxTokens: 10, records: 3, sessions: 1 };
   let tree: El[] = [];
   const render = () => { at = 0; tree = expand(component({ mem, onSaved: () => { refreshed++; } })); };
   const label = '久未开口后重新读取（小时）';
@@ -615,10 +615,11 @@ test('the memory card saves independent block limits and cold-session hours', as
   assert.equal(input().props!.value, '24', 'empty goes back to the default and shows it');
   const setting = (label: string) => tree.find(el => el.type === 'input' && el.props!['aria-label'] === label)!;
   assert.equal(setting('笔记条数')?.props!.value, '50');
-  assert.equal(setting('原文轮数')?.props!.value, '50');
-  assert.deepEqual(tree.find(el => el.props?.className === 'dw-block-limits')!.children.flatMap(expand).filter(el => el.type === 'input').map(el => el.props!['aria-label']), ['笔记条数', '原文轮数']);
+  assert.equal(setting('原文条数')?.props!.value, '50');
+  assert.deepEqual(tree.find(el => el.props?.className === 'dw-block-limits')!.children.flatMap(expand).filter(el => el.type === 'input').map(el => el.props!['aria-label']), ['笔记条数', '原文条数']);
+  assert.match(text(tree), /聊天 1200 字 · 目录 300 字 · 笔记 500 字/);
   setting('笔记条数').props!.onChange({ target: { value: '0' } }); render();
-  setting('原文轮数').props!.onChange({ target: { value: '15' } }); render();
+  setting('原文条数').props!.onChange({ target: { value: '15' } }); render();
   tree.find(el => el.type === 'button' && text(el.children) === '保存记忆块')!.props!.onClick();
   await new Promise(setImmediate);
   assert.equal(requests.at(-1)!.url, '/dsh-world/worlds/fish/console/memory-block');
@@ -886,7 +887,7 @@ test('the world prompt editor displays and saves each injection limit independen
   runInNewContext(await readFile('client/index.js', 'utf8'), {
     fetch: async (url: string, options: { method?: string; body?: string }) => {
       if (options.method === 'POST') writes.push({ url, body: JSON.parse(options.body!) });
-      return { ok: true, json: async () => options.method === 'POST' ? { ok: true, ...JSON.parse(options.body!) } : { worldPrompt: { text: '模板', custom: false }, selfMaxChars: 7200, wikiCatalogMaxChars: 3000 } };
+      return { ok: true, json: async () => options.method === 'POST' ? { ok: true, ...JSON.parse(options.body!) } : { worldPrompt: { text: '模板', custom: false, managed: true, legacyFiles: ['/tmp/world-prompt.md'] }, selfMaxChars: 7200, wikiCatalogMaxChars: 3000 } };
     },
     window: { __ModuleLoader__: { load: ({ factory }: any) => { component = factory(() => react).__test('fish').PromptEditor; } } },
   });
@@ -896,7 +897,9 @@ test('the world prompt editor displays and saves each injection limit independen
   render(); mounted = true; for (const effect of effects) effect(); await flush();
   const tree = render(), input = tree.find(el => el.type === 'input' && el.props?.['aria-label'] === '「我」注入上限（字）')!;
   assert.equal(input.props!.value, '7200');
-  assert.ok(tree.indexOf(input) < tree.findIndex(el => el.type === 'textarea'));
+  assert.ok(tree.indexOf(input) < tree.findIndex(el => el.type === 'pre'));
+  assert.ok(!tree.some(el => el.type === 'textarea'));
+  assert.ok(tree.some(el => el.children.some(child => typeof child === 'string' && child.includes('/tmp/world-prompt.md'))));
   input.props!.onChange({ target: { value: '3200' } });
   render().find(el => el.type === 'form')!.props!.onSubmit({ preventDefault() {} });
   await flush();
@@ -931,7 +934,7 @@ test('the world prompt editor displays and saves the current world self injectio
   runInNewContext(await readFile('client/index.js', 'utf8'), {
     fetch: async (url: string, options: { method?: string; body?: string }) => {
       if (options.method === 'POST') writes.push({ url, body: JSON.parse(options.body!) });
-      return { ok: true, json: async () => options.method === 'POST' ? { ok: true, selfMaxChars: 3200 } : { worldPrompt: { text: '模板', custom: false }, selfMaxChars: 7200 } };
+      return { ok: true, json: async () => options.method === 'POST' ? { ok: true, selfMaxChars: 3200 } : { worldPrompt: { text: '模板', custom: false, managed: true, legacyFiles: [] }, selfMaxChars: 7200 } };
     },
     window: { __ModuleLoader__: { load: ({ factory }: any) => { component = factory(() => react).__test('fish').PromptEditor; } } },
   });
@@ -941,7 +944,8 @@ test('the world prompt editor displays and saves the current world self injectio
   render(); mounted = true; for (const effect of effects) effect(); await flush();
   const tree = render(), input = tree.find(el => el.type === 'input' && el.props?.['aria-label'] === '「我」注入上限（字）')!;
   assert.equal(input.props!.value, '7200');
-  assert.ok(tree.indexOf(input) < tree.findIndex(el => el.type === 'textarea'));
+  assert.ok(tree.indexOf(input) < tree.findIndex(el => el.type === 'pre'));
+  assert.ok(!tree.some(el => el.type === 'textarea'));
   input.props!.onChange({ target: { value: '3200' } });
   render().find(el => el.type === 'form')!.props!.onSubmit({ preventDefault() {} });
   await flush();
@@ -1212,7 +1216,7 @@ test('Health shows only VA-CfC status under 感官与表达 and VA-CfC tab owns 
   }));
   assert.match(tabText, /开启 VA-CfC/);
   assert.doesNotMatch(tabText, /追问阈值/);
-  assert.match(tabText, /表达阈值（追问与分享）/);
+  assert.match(tabText, /表达阈值（主动开口）/);
   assert.match(tabText, /回忆阈值/);
   assert.match(tabText, /表达阈值/);
   assert.match(tabText, /卸载服务/);
@@ -1373,6 +1377,18 @@ test('Health displays concrete VA-CfC live coordinates when cfc.state is present
     },
   }));
   assert.match(shown, /VA-CfC · 平静 · V \+0\.12 · A -0\.05 · 思考 0\.345 · 表达 0\.678/);
+  assert.doesNotMatch(shown, /期待/);
+  const shownWithExpect = text(react.createElement(tested.Health as never, {
+    faults: [], running: true,
+    cfc: {
+      enabled: true, running: true, audited: true, available: true,
+      expressionThreshold: 0.45, recallThreshold: 0.45,
+      env: { status: 'ready', sharedDir: '/shared/cfc' },
+      state: { moodLabel: '平静', valence: 0.1234, arousal: -0.0512, followupUrge: 0.2345, recallUrge: 0.041,
+        reflectionUrge: 0.345, expressionUrge: 0.678, replyExpectation: 0.642, ts: '2026-12-16T14:00:00+09:00' },
+    },
+  }));
+  assert.match(shownWithExpect, /VA-CfC · 平静 · V \+0\.12 · A -0\.05 · 思考 0\.345 · 表达 0\.678 · 期待 0\.642/);
 });
 
 test('CottageLaunch hides 小屋 and 记忆 when the selected world is paused and reappears when switched to a running world', async () => {
@@ -1519,6 +1535,12 @@ test('SessionPreset displays autoRecall toggle and paginates recall trigger keyw
   (findButton(page1, '关闭')!.props!.onClick as () => void)();
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(posts, [{ url: '/dsh-world/worlds/fish/console/memory', body: { autoRecall: false } }]);
+
+  hookIdx = 0;
+  stateVals = [];
+  const emptyText = text(tested.SessionPreset({ info: null, turnPrompt: '', autoRecall: true, recallTriggers: [], refresh: () => {} }));
+  assert.match(emptyText, /还没有联想关键词/);
+  assert.match(emptyText, /memory_trigger_add/);
 });
 
 test('Console top tabs include 手机端 pointing to the standalone dsh-an-shore repository', async () => {
@@ -1614,5 +1636,508 @@ test('Room tab offers inline-confirmed 卸载小屋 button and posts to room/uni
   (confirmBtn.props!.onClick as () => void)();
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(posts, [{ url: '/dsh-world/worlds/fish/console/room/uninstall', body: {} }]);
+  assert.equal(refreshed, 1);
+});
+
+test('VA-CfC tab draws the mood trail as an accessible V-A plot', async () => {
+  const source = await readFile('client/index.js', 'utf8');
+  let loaded: { factory: (req: (n: string) => unknown) => { __test: (id: string) => Record<string, unknown> } } | undefined;
+  const react = {
+    createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
+    useState: (v: unknown) => [typeof v === 'function' ? (v as () => unknown)() : v, () => {}],
+    useEffect: () => {},
+    useRef: (current: unknown) => ({ current }),
+  };
+  runInNewContext(source, { fetch: async () => ({ ok: true, json: async () => ({}) }), window: { __ModuleLoader__: { load: (e: typeof loaded) => { loaded = e; } } } });
+  const tested = loaded!.factory(() => react).__test('fish') as { VaCfc: unknown; TrailPlot: unknown };
+  type El = { type: unknown; props: Record<string, unknown> | null; children: unknown[] };
+  const expand = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(expand);
+    if (!node || typeof node !== 'object') return node;
+    const el = node as El;
+    if (typeof el.type === 'function') return expand((el.type as (p: unknown) => unknown)({ ...el.props, children: el.children }));
+    return { ...el, children: el.children.map(expand) };
+  };
+  const all = (node: unknown, pick: (el: El) => boolean, out: El[] = []): El[] => {
+    if (Array.isArray(node)) node.forEach(n => all(n, pick, out));
+    else if (node && typeof node === 'object') { const el = node as El; if (pick(el)) out.push(el); all(el.children, pick, out); }
+    return out;
+  };
+  const text = (node: unknown): string => Array.isArray(node) ? node.map(text).join('')
+    : node && typeof node === 'object' ? text((node as El).children) : node == null || typeof node === 'boolean' ? '' : String(node);
+
+  const running = { enabled: true, running: true, audited: true, available: true, recallThreshold: .45, expressionThreshold: .45,
+    env: { status: 'ready', sharedDir: '/shared/cfc' },
+    state: { moodLabel: '平静', valence: .3, arousal: .1, followupUrge: 0, recallUrge: 0, ts: '2026-12-21T10:02:00+09:00' } };
+  assert.match(text(expand(react.createElement(tested.VaCfc as never, { cfc: running, running: true, zone: 'Asia/Tokyo', refresh: () => {} }))), /心境轨迹 · 最近 24 小时/);
+  assert.match(text(expand(react.createElement(tested.VaCfc as never, { cfc: { ...running, backend: { scorer: 'llm-inline', engine: 'va-cfc-v4', preview: true, diagnosticLog: true, legacyVectorRemoved: true } }, running: true, zone: 'Asia/Tokyo', refresh: () => {} }))), /插件已移除内置的向量评分.*不会改动你自己本地的向量服务或模型/);
+  assert.doesNotMatch(text(expand(react.createElement(tested.VaCfc as never, { cfc: running, running: true, zone: 'Asia/Tokyo', refresh: () => {} }))), /插件已移除内置的向量评分/);
+  assert.match(text(expand(react.createElement(tested.VaCfc as never, { cfc: { ...running, running: false, state: undefined }, running: true, zone: 'UTC', refresh: () => {} }))), /VA-CfC 运行后/);
+
+  const plot = expand(react.createElement(tested.TrailPlot as never, { zone: 'Asia/Tokyo', now: null, points: [
+    { t: '2026-12-21T10:00:00+09:00', v: -.2, a: .1 },
+    { t: '2026-12-21T10:01:00+09:00', v: .1, a: .2, k: 'chat' },
+    { t: '2026-12-21T10:02:00+09:00', v: .3, a: .1, k: 'reflection' },
+  ] }));
+  const svg = all(plot, el => el.type === 'svg')[0];
+  assert.equal(svg.props!.role, 'img');
+  assert.match(String(svg.props!['aria-label']), /3 个点/);
+  assert.equal(all(plot, el => el.type === 'line' && el.props?.className === 'dw-va-path').length, 2);
+  assert.equal(all(plot, el => el.type === 'circle' && el.props?.className === 'dw-va-event').length, 2);
+  assert.match(text(plot), /愉快 · 激动/);
+  assert.match(text(plot), /聊天/);
+  assert.match(text(plot), /自主思考/);
+  const empty = expand(react.createElement(tested.TrailPlot as never, { zone: 'UTC', now: null, points: [] }));
+  assert.match(String(all(empty, el => el.type === 'svg')[0].props!['aria-label']), /还没有/);
+});
+
+test('TrailPlot separates the now marker and TrailSumChart plots V+A over time with category colors and hover tooltip', async () => {
+  const source = await readFile('client/index.js', 'utf8');
+  type El = { type: unknown; props: Record<string, unknown> | null; children: unknown[] };
+  const slots: unknown[] = [];
+  let at = 0;
+  const react = {
+    createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
+    useState(init: unknown) {
+      const i = at++;
+      if (!(i in slots)) slots[i] = typeof init === 'function' ? (init as () => unknown)() : init;
+      return [slots[i], (v: unknown) => { slots[i] = typeof v === 'function' ? (v as (cur: unknown) => unknown)(slots[i]) : v; }];
+    },
+    useEffect: () => {},
+    useRef: (current: unknown) => ({ current }),
+  };
+  let loaded: { factory: (req: (n: string) => unknown) => { __test: (id: string) => Record<string, unknown> } } | undefined;
+  runInNewContext(source, { fetch: async () => ({ ok: true, json: async () => ({}) }), window: { __ModuleLoader__: { load: (e: typeof loaded) => { loaded = e; } } } });
+  const tested = loaded!.factory(() => react).__test('fish') as { TrailPlot: unknown; TrailSumChart: unknown };
+  const expand = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(expand);
+    if (!node || typeof node !== 'object') return node;
+    const el = node as El;
+    if (typeof el.type === 'function') return expand((el.type as (p: unknown) => unknown)({ ...el.props, children: el.children }));
+    return { ...el, children: el.children.map(expand) };
+  };
+  const all = (node: unknown, pick: (el: El) => boolean, out: El[] = []): El[] => {
+    if (Array.isArray(node)) node.forEach(n => all(n, pick, out));
+    else if (node && typeof node === 'object') { const el = node as El; if (pick(el)) out.push(el); all(el.children, pick, out); }
+    return out;
+  };
+  const text = (node: unknown): string => Array.isArray(node) ? node.map(text).join('')
+    : node && typeof node === 'object' ? text((node as El).children) : node == null || typeof node === 'boolean' ? '' : String(node);
+
+  const points = [
+    { t: '2026-12-21T10:00:00+09:00', v: .2, a: .1, k: 'chat' },
+    { t: '2026-12-21T10:15:00+09:00', v: -.1, a: .3, k: 'reflection' },
+    { t: '2026-12-21T10:30:00+09:00', v: .4, a: .2, k: 'expression' },
+    { t: '2026-12-21T10:45:00+09:00', v: .1, a: -.2, k: 'alarm' },
+  ];
+  const now = { t: '2026-12-21T11:00:00+09:00', v: .2, a: .1 };
+
+  // 1. TrailPlot now reticle stands apart from chat dots even at identical coordinates.
+  at = 0;
+  const plot = expand(react.createElement(tested.TrailPlot as never, { zone: 'Asia/Tokyo', points, now }));
+  assert.equal(all(plot, el => el.type === 'line' && el.props?.className === 'dw-va-guide').length, 2);
+  assert.equal(all(plot, el => el.type === 'circle' && el.props?.className === 'dw-va-now-ring').length, 1);
+  assert.equal(all(plot, el => el.type === 'circle' && el.props?.className === 'dw-va-now-core').length, 1);
+  assert.equal(text(all(plot, el => el.type === 'text' && el.props?.className === 'dw-va-now-label')[0]), '此刻');
+
+  // 2. TrailSumChart plots polyline of V+A over time with distinct colors per category and hover tooltip.
+  slots.length = 0;
+  const renderLine = () => { at = 0; return expand(react.createElement(tested.TrailSumChart as never, { zone: 'Asia/Tokyo', points, now })); };
+  const line = renderLine();
+  assert.equal(all(line, el => el.type === 'polyline' && el.props?.className === 'dw-va-series').length, 1);
+  const dotFills = all(line, el => el.type === 'circle' && el.props?.className === 'dw-va-line-dot').map(el => el.props?.fill);
+  assert.deepEqual(dotFills, ['#c49a52', '#9a6fb0', '#d98a4e', '#7a8f6a']);
+  assert.equal(all(line, el => el.type === 'circle' && el.props?.className === 'dw-va-line-now-ring').length, 1);
+  const hits = all(line, el => el.type === 'circle' && el.props?.className === 'dw-va-hit');
+  assert.equal(hits.length, 5);
+  assert.match(text(hits[1]!), /自主思考/);
+  assert.match(text(hits[1]!), /V -0\.10 A \+0\.30 · V\+A \+0\.20/);
+  assert.match(text(hits[2]!), /分享（CfC 推送）/);
+  assert.match(text(hits[3]!), /闹钟（自定钟）/);
+
+  (hits[2]!.props!.onMouseEnter as () => void)();
+  const withTip = renderLine();
+  const tip = all(withTip, el => el.props?.role === 'tooltip')[0];
+  assert.ok(tip);
+  assert.match(text(tip), /分享（CfC 推送）/);
+  assert.match(text(tip), /V \+0\.40 · A \+0\.20 · V\+A \+0\.60/);
+  (hits[2]!.props!.onMouseLeave as () => void)();
+  assert.equal(all(renderLine(), el => el.props?.role === 'tooltip').length, 0);
+
+  // 3. MoodTrail places both charts side-by-side in a container-queried grid when room permits.
+  assert.match(source, /\.dw-va-container\{container:va-charts\/inline-size\}/);
+  assert.doesNotMatch(source, /\.dw-va-grid\{container:/);
+  assert.match(source, /@container va-charts \(inline-size >= 680px\)/);
+  const { MoodTrail } = loaded!.factory(() => react).__test('fish') as { MoodTrail: unknown };
+  at = 0;
+  slots.length = 0;
+  const trail = expand(react.createElement(MoodTrail as never, { zone: 'Asia/Tokyo', cfc: { running: true, state: { ts: now.t, valence: now.v, arousal: now.a } } }));
+  const charts = all(trail, el => el.props?.className === 'dw-va-charts')[0];
+  assert.ok(charts);
+  assert.equal(charts.children.length, 2);
+  assert.match(text(charts.children[0]), /V \+ A 变化折线/);
+  assert.match(text(charts.children[1]), /V - A 坐标平面/);
+
+  // 4. Extreme 1+1 and -1-1 keep labels clear of quadrant headings and axis ticks.
+  at = 0;
+  slots.length = 0;
+  const topCorner = expand(react.createElement(tested.TrailPlot as never, { zone: 'Asia/Tokyo', points, now: { t: now.t, v: 1, a: 1 } }));
+  const topLabel = all(topCorner, el => el.type === 'text' && el.props?.className === 'dw-va-now-label')[0];
+  assert.ok(Number(topLabel.props!.y) > -0.95 && Number(topLabel.props!.y) < 0);
+  at = 0;
+  slots.length = 0;
+  const botCorner = expand(react.createElement(tested.TrailPlot as never, { zone: 'Asia/Tokyo', points, now: { t: now.t, v: -1, a: -1 } }));
+  const botLabel = all(botCorner, el => el.type === 'text' && el.props?.className === 'dw-va-now-label')[0];
+  assert.ok(Number(botLabel.props!.y) < 0.96 && Number(botLabel.props!.y) > 0);
+  at = 0;
+  slots.length = 0;
+  const extremeLine = expand(react.createElement(tested.TrailSumChart as never, {
+    zone: 'Asia/Tokyo',
+    points: [{ t: '2026-12-21T10:00:00+09:00', v: 1, a: 1, k: 'expression' }],
+    now: { t: '2026-12-21T11:00:00+09:00', v: -1, a: -1 },
+  }));
+  const extSvg = all(extremeLine, el => el.type === 'svg')[0];
+  assert.match(String(extSvg.props!['aria-label']), /-2\.00 到 \+2\.00/);
+  const extNowLabel = all(extremeLine, el => el.type === 'text' && el.props?.className === 'dw-va-line-now-label')[0];
+  assert.ok(Number(extNowLabel.props!.y) < 276);
+});
+
+test('MoodTrail clears stale points and errors on stop and ignores non-finite state coordinates', async () => {
+  const source = await readFile('client/index.js', 'utf8');
+  type El = { type: unknown; props: Record<string, unknown> | null; children: unknown[] };
+  const slots: unknown[] = [];
+  const effects: (() => void | (() => void))[] = [];
+  let at = 0;
+  let fetchImpl: () => Promise<{ ok: boolean; status?: number; json: () => Promise<unknown> }> = async () => ({ ok: true, json: async () => ({ points: [] }) });
+  const react = {
+    createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
+    useState(init: unknown) {
+      const i = at++;
+      if (!(i in slots)) slots[i] = typeof init === 'function' ? (init as () => unknown)() : init;
+      return [slots[i], (v: unknown) => { slots[i] = typeof v === 'function' ? (v as (cur: unknown) => unknown)(slots[i]) : v; }];
+    },
+    useEffect(fn: () => void | (() => void), deps: unknown[]) {
+      const i = at++;
+      const prev = slots[i] as unknown[] | undefined;
+      if (!prev || deps.some((d, j) => !Object.is(d, prev[j]))) effects.push(fn);
+      slots[i] = deps;
+    },
+    useRef: (current: unknown) => { const i = at++; return slots[i] ??= { current }; },
+  };
+  let loaded: { factory: (req: (n: string) => unknown) => { __test: (id: string) => Record<string, unknown> } } | undefined;
+  runInNewContext(source, { fetch: () => fetchImpl(), window: { __ModuleLoader__: { load: (e: typeof loaded) => { loaded = e; } } } });
+  const { MoodTrail } = loaded!.factory(() => react).__test('fish') as { MoodTrail: (p: Record<string, unknown>) => unknown };
+  const expand = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(expand);
+    if (!node || typeof node !== 'object') return node;
+    const el = node as El;
+    if (typeof el.type === 'function') return expand((el.type as (p: unknown) => unknown)({ ...el.props, children: el.children }));
+    return { ...el, children: el.children.map(expand) };
+  };
+  const all = (node: unknown, pick: (el: El) => boolean, out: El[] = []): El[] => {
+    if (Array.isArray(node)) node.forEach(n => all(n, pick, out));
+    else if (node && typeof node === 'object') { const el = node as El; if (pick(el)) out.push(el); all(el.children, pick, out); }
+    return out;
+  };
+  const text = (node: unknown): string => Array.isArray(node) ? node.map(text).join('')
+    : node && typeof node === 'object' ? text((node as El).children) : node == null || typeof node === 'boolean' ? '' : String(node);
+  const render = (cfc: Record<string, unknown>) => { at = 0; return expand(MoodTrail({ cfc, zone: 'UTC' })); };
+  const flush = async () => { for (const fn of effects.splice(0)) fn(); await new Promise(resolve => setImmediate(resolve)); };
+
+  // 1. Load a point while running, then trigger a fetch error.
+  fetchImpl = async () => ({ ok: true, json: async () => ({ points: [{ t: '2026-12-21T10:00:00Z', v: .2, a: .1 }] }) });
+  render({ running: true, state: { ts: '2026-12-21T10:00:00Z', valence: .2, arousal: .1 } });
+  await flush();
+  assert.match(String(all(render({ running: true, state: { ts: '2026-12-21T10:00:00Z', valence: .2, arousal: .1 } }), el => el.type === 'svg')[0].props!['aria-label']), /1 个点/);
+
+  fetchImpl = async () => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }) });
+  render({ running: true, state: { ts: '2026-12-21T10:01:00Z', valence: .2, arousal: .1 } });
+  await flush();
+  assert.match(text(render({ running: true, state: { ts: '2026-12-21T10:01:00Z', valence: .2, arousal: .1 } })), /读取失败/);
+
+  // 2. Stopping clears the previous error and stale points before any restart fetch finishes.
+  render({ running: false });
+  await flush();
+  assert.doesNotMatch(text(render({ running: false })), /读取失败/);
+  fetchImpl = () => new Promise(() => {});
+  const restarted = render({ running: true, state: { ts: '2026-12-21T10:02:00Z', valence: .2, arousal: Number.NaN } });
+  const svg = all(restarted, el => el.type === 'svg')[0];
+  assert.match(String(svg.props!['aria-label']), /还没有/);
+  assert.equal(all(restarted, el => el.type === 'circle' && el.props?.className === 'dw-va-dot').length, 0);
+  assert.doesNotMatch(JSON.stringify(restarted), /NaN/);
+});
+
+test('Appearance tab toggles 小屋 and 记忆 header entries and CottageLaunch respects them independently (#191)', async () => {
+  const source = await readFile('client/index.js', 'utf8');
+  type El = { type: unknown; props: Record<string, unknown> | null; children: unknown[] };
+  const slots: unknown[] = [];
+  const effects: Array<() => void | (() => void)> = [];
+  const posts: Array<{ url: string; body: unknown }> = [];
+  let hookIdx = 0;
+  let refreshed = 0;
+  let headerEntries = { cottage: true, memory: false };
+  const react = {
+    createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): El => ({ type, props, children }),
+    useState(initial: unknown) {
+      const i = hookIdx++;
+      if (!(i in slots)) slots[i] = typeof initial === 'function' ? (initial as () => unknown)() : initial;
+      return [slots[i], (next: unknown) => { slots[i] = typeof next === 'function' ? (next as (prev: unknown) => unknown)(slots[i]) : next; }];
+    },
+    useEffect(fn: () => void | (() => void)) { effects.push(fn); },
+    useRef: (current: unknown) => { const i = hookIdx++; return slots[i] ??= { current }; },
+  };
+  let plugin!: { apply(ctx: unknown): void; __test(id: string): Record<string, unknown> };
+  runInNewContext(source, {
+    fetch: async (url: string, init?: { method?: string; body?: string }) => {
+      if (init?.method === 'POST') {
+        const body = JSON.parse(init.body ?? '{}');
+        posts.push({ url, body });
+        headerEntries = { ...headerEntries, ...body };
+        return { ok: true, json: async () => headerEntries };
+      }
+      if (url.startsWith('/dsh-world/worlds?')) {
+        return { ok: true, json: async () => ({ worldIds: ['fish'], nextOffset: null, defaultWorldId: 'fish' }) };
+      }
+      if (url.endsWith('/console/cottage-view')) {
+        return { ok: true, json: async () => ({ running: true, roomReady: true, headerEntries }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+    window: {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      __ModuleLoader__: { load(entry: { factory(resolve: () => unknown): typeof plugin }) { plugin = entry.factory(() => react); } },
+    },
+  });
+  const tested = plugin.__test('fish') as { Appearance?: (p: Record<string, unknown>) => El; View: (p: Record<string, unknown>) => El };
+  const text = (node: unknown): string => Array.isArray(node) ? node.map(text).join('')
+    : node && typeof node === 'object' ? (typeof (node as El).type === 'function'
+      ? text(((node as El).type as (p: unknown) => unknown)({ ...(node as El).props, children: (node as El).children }))
+      : text((node as El).children)) : node == null || typeof node === 'boolean' ? '' : String(node);
+  const buttons = (node: unknown, out: El[] = []): El[] => {
+    if (Array.isArray(node)) node.forEach(n => buttons(n, out));
+    else if (node && typeof node === 'object') {
+      const el = node as El;
+      if (el.type === 'button') out.push(el);
+      buttons(el.children, out);
+    }
+    return out;
+  };
+  assert.ok(tested.Appearance, 'Appearance component should be exported for testing');
+  const viewSnap = { worldId: 'fish', timeZone: 'UTC', now: '2026-12-24T00:00:00Z', running: true, health: [],
+    memory: { turns: 0, windowTurns: 100, approxTokens: 0, records: 0, sessions: 0 },
+    budget: { daily: null, today: 0 }, headerEntries };
+  hookIdx = 0;
+  assert.match(text(tested.View({ snap: viewSnap, refresh: () => {} })), /外观/);
+
+  slots.length = 0; hookIdx = 0;
+  const card = tested.Appearance!({ entries: { cottage: true, memory: true }, refresh: () => { refreshed++; } });
+  assert.match(text(card), /小屋/);
+  assert.match(text(card), /记忆/);
+  const hideBtns = buttons(card).filter(b => text(b) === '隐藏');
+  assert.equal(hideBtns.length, 2);
+  (hideBtns[1]!.props!.onClick as () => void)();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(posts, [{ url: '/dsh-world/worlds/fish/console/appearance', body: { memory: false } }]);
+  assert.equal(refreshed, 1);
+
+  let headerRender!: () => El;
+  plugin.apply({
+    slots: {
+      inject: (_: string, load: () => void) => load(),
+      register: (meta: Record<string, unknown>, render: () => El) => {
+        if (meta.name === 'conversation.session.header.actions') headerRender = render;
+        return () => {};
+      },
+    },
+  });
+  slots.length = 0; effects.length = 0;
+  const renderLaunch = () => { hookIdx = 0; const n = headerRender(); return (n.type as (p: unknown) => El | null)(n.props); };
+  renderLaunch();
+  for (const fn of effects.splice(0)) fn();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const onlyCottage = renderLaunch();
+  assert.ok(onlyCottage);
+  assert.match(text(onlyCottage), /小屋/);
+  assert.doesNotMatch(text(onlyCottage), /记忆/);
+
+  headerEntries = { cottage: false, memory: true };
+  slots.length = 0; effects.length = 0;
+  renderLaunch();
+  for (const fn of effects.splice(0)) fn();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const onlyMemory = renderLaunch();
+  assert.ok(onlyMemory);
+  assert.doesNotMatch(text(onlyMemory), /小屋/);
+  assert.match(text(onlyMemory), /记忆/);
+
+  headerEntries = { cottage: false, memory: false };
+  slots.length = 0; effects.length = 0;
+  renderLaunch();
+  for (const fn of effects.splice(0)) fn();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(renderLaunch(), null);
+});
+
+test('Qq card edits replyTimeoutMs with 10/20/30 minute presets and custom input (#191)', async () => {
+  const source = await readFile('client/index.js', 'utf8');
+  type El = { type: unknown; props: Record<string, unknown> | null; children: unknown[] };
+  const slots: unknown[] = [];
+  const effects: Array<() => void | (() => void)> = [];
+  const posts: Array<{ url: string; body: unknown }> = [];
+  let hookIdx = 0;
+  let refreshed = 0;
+  const react = {
+    createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): El => ({ type, props, children }),
+    useState(initial: unknown) {
+      const i = hookIdx++;
+      if (!(i in slots)) slots[i] = typeof initial === 'function' ? (initial as () => unknown)() : initial;
+      return [slots[i], (next: unknown) => { slots[i] = typeof next === 'function' ? (next as (prev: unknown) => unknown)(slots[i]) : next; }];
+    },
+    useEffect(fn: () => void | (() => void)) { effects.push(fn); },
+    useRef: (current: unknown) => { const i = hookIdx++; return slots[i] ??= { current }; },
+  };
+  let plugin!: { __test(id: string): Record<string, unknown> };
+  runInNewContext(source, {
+    fetch: async (url: string, init?: { method?: string; body?: string }) => {
+      if (init?.method === 'POST') {
+        posts.push({ url, body: JSON.parse(init.body ?? '{}') });
+        return { ok: true, json: async () => ({ ok: true }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    },
+    window: {
+      __ModuleLoader__: { load(entry: { factory(resolve: () => unknown): typeof plugin }) { plugin = entry.factory(() => react); } },
+    },
+  });
+  const tested = plugin.__test('fish') as { Qq: (p: Record<string, unknown>) => El };
+  const text = (node: unknown): string => Array.isArray(node) ? node.map(text).join('')
+    : node && typeof node === 'object' ? (typeof (node as El).type === 'function'
+      ? text(((node as El).type as (p: unknown) => unknown)({ ...(node as El).props, children: (node as El).children }))
+      : text((node as El).children)) : node == null || typeof node === 'boolean' ? '' : String(node);
+  const findAll = (node: unknown, match: (el: El) => boolean, out: El[] = []): El[] => {
+    if (Array.isArray(node)) node.forEach(n => findAll(n, match, out));
+    else if (node && typeof node === 'object') {
+      const el = node as El;
+      if (match(el)) out.push(el);
+      findAll(el.children, match, out);
+    }
+    return out;
+  };
+  const native = {
+    enabled: true, connected: true, url: 'ws://127.0.0.1:3003',
+    allowPrivate: 0, allowGroups: 0, allowPrivateIds: [], allowGroupsIds: [],
+    autoReply: true, forwardOwn: true, ownerAlwaysReply: false, splitSentences: false,
+    aliases: {}, groupTrigger: 'mention', groupTriggers: {}, groupKeywords: [],
+    mutedUntil: null, batchQuietMs: 10_000, replyTimeoutMs: 10 * 60_000,
+    conversations: 0, answering: 0, sent: 0, failed: 0, rejected: 0, dropped: 0, outbox: 0, blocked: 0, unanswered: 0, recentBlocked: [],
+  };
+  const render = () => { hookIdx = 0; return tested.Qq({ native, onSaved: () => { refreshed++; } }); };
+  render();
+  for (const fn of effects.splice(0)) fn();
+  const tree = render();
+  const preset20 = findAll(tree, el => el.type === 'button' && text(el) === '20 分钟')[0];
+  assert.ok(preset20, 'should show 20 分钟 preset button');
+  for (const label of ['10 分钟', '20 分钟', '30 分钟']) {
+    assert.ok(findAll(tree, el => el.type === 'button' && text(el) === label).length > 0, label);
+  }
+  (preset20!.props!.onClick as () => void)();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(posts, [{ url: '/dsh-world/worlds/fish/qq/native', body: { replyTimeoutMs: 20 * 60_000 } }]);
+  assert.equal(refreshed, 1);
+
+  const timeoutInput = findAll(tree, el => el.type === 'input' && el.props?.['aria-label'] === '回复超时（分钟）')[0];
+  assert.ok(timeoutInput, 'should render custom reply timeout input');
+  (timeoutInput!.props!.onChange as (e: unknown) => void)({ target: { value: '45' } });
+  const updated = render();
+  const row = findAll(updated, el => el.type === 'div' && el.props?.className === 'dw-setting' && findAll(el, c => c.type === 'input' && c.props?.['aria-label'] === '回复超时（分钟）').length > 0)[0]!;
+  const saveBtn = findAll(row, el => el.type === 'button' && text(el) === '存')[0]!;
+  (saveBtn.props!.onClick as () => void)();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(posts[1], { url: '/dsh-world/worlds/fish/qq/native', body: { replyTimeoutMs: 45 * 60_000 } });
+});
+
+
+test('VA-CfC tab shows local mood curve evolution status, hides manual rating buttons, and inline-confirms factory reset', async () => {
+  const source = await readFile('client/index.js', 'utf8');
+  type El = { type: unknown; props: Record<string, unknown> | null; children: unknown[] };
+  const posts: { url: string; body: unknown }[] = [];
+  const stateValues: unknown[] = [];
+  let hookIdx = 0;
+  let refreshed = 0;
+  const react = {
+    createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
+    useState(init: unknown) {
+      const idx = hookIdx++;
+      if (!(idx in stateValues)) stateValues[idx] = typeof init === 'function' ? (init as () => unknown)() : init;
+      return [stateValues[idx], (next: unknown) => {
+        stateValues[idx] = typeof next === 'function' ? (next as (prev: unknown) => unknown)(stateValues[idx]) : next;
+      }];
+    },
+    useEffect: () => {},
+    useRef: (current: unknown) => ({ current }),
+  };
+  let loaded: { factory: (req: (n: string) => unknown) => { __test: (id: string) => Record<string, unknown> } } | undefined;
+  runInNewContext(source, {
+    fetch: async (url: string, init?: { method?: string; body?: string }) => {
+      if (init?.method === 'POST') posts.push({ url, body: init.body ? JSON.parse(init.body) : {} });
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+    window: { __ModuleLoader__: { load: (e: typeof loaded) => { loaded = e; } } },
+  });
+  const tested = loaded!.factory(() => react).__test('fish') as { VaCfc: (p: Record<string, unknown>) => unknown };
+  const expand = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(expand);
+    if (!node || typeof node !== 'object') return node;
+    const el = node as El;
+    if (typeof el.type === 'function') return expand((el.type as (p: unknown) => unknown)({ ...el.props, children: el.children }));
+    return { ...el, children: el.children.map(expand) };
+  };
+  const text = (node: unknown): string => Array.isArray(node) ? node.map(text).join('')
+    : node && typeof node === 'object' ? text((node as El).children) : node == null || typeof node === 'boolean' ? '' : String(node);
+  const findButton = (node: unknown, label: string): El | undefined => {
+    if (Array.isArray(node)) { for (const child of node) { const hit = findButton(child, label); if (hit) return hit; } return undefined; }
+    if (!node || typeof node !== 'object') return undefined;
+    const el = node as El;
+    if (el.type === 'button' && text(el) === label) return el;
+    return findButton(el.children, label);
+  };
+
+  const cfc = {
+    enabled: true, running: true, audited: true, available: true, recallThreshold: 0.45, expressionThreshold: 0.45,
+    backend: { scorer: 'llm-inline', engine: 'va-cfc-v4', weightsRevision: 'v4.3.0', preview: false, diagnosticLog: true },
+    env: { status: 'ready', sharedDir: '/shared/cfc' },
+    dream: {
+      active: true, trainedNights: 12, experienceCount: 48, divergenceNorm: 0.842, adapterDim: 196,
+      stageLabel: '明显个性', canRollback: true, canReset: true, lastTrainedNight: '2026-12-23',
+    },
+    state: { moodLabel: '平静', valence: 0.1, arousal: 0.0, followupUrge: 0.2, recallUrge: 0.1, ts: '2026-12-24T10:00:00+08:00' },
+  };
+  const render = () => { hookIdx = 0; return expand(react.createElement(tested.VaCfc as never, { cfc, running: true, zone: 'Asia/Shanghai', refresh: () => { refreshed++; } })); };
+  const view = render();
+  const renderedText = text(view);
+  assert.match(renderedText, /VA-CfC v4\.3\.0/);
+  assert.match(renderedText, /196 个本地参数/);
+  assert.match(renderedText, /本地心境曲线演化/);
+  assert.match(renderedText, /明显个性/);
+  assert.match(renderedText, /已演化 12 晚/);
+  assert.match(renderedText, /48/);
+  assert.doesNotMatch(renderedText, /v4\.2|149/);
+  assert.doesNotMatch(renderedText, /受欢迎/);
+  assert.doesNotMatch(renderedText, /打扰了/);
+
+  const resetTrigger = findButton(view, '重置回出厂 v4.3.0');
+  assert.ok(resetTrigger, 'must render factory reset trigger');
+  (resetTrigger!.props!.onClick as () => void)();
+  assert.equal(posts.length, 0, 'first click only opens inline confirmation');
+
+  const confirming = render();
+  assert.match(text(confirming), /196 参数本地补丁/);
+  assert.match(text(confirming), /出厂 v4\.3\.0 曲线/);
+  const confirmBtn = findButton(confirming, '确认重置');
+  assert.ok(confirmBtn, 'must render inline confirm button');
+  (confirmBtn!.props!.onClick as () => void)();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(posts, [{ url: '/dsh-world/worlds/fish/console/cfc/reset-dream', body: {} }]);
   assert.equal(refreshed, 1);
 });

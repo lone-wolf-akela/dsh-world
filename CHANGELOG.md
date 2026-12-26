@@ -1,5 +1,192 @@
 # 更新日志
 
+## Unreleased
+
+## 0.9.7 — 2026-12-26
+
+本次版本升级至 **VA-CfC v4.4.2 流-跳分离（Jump-Flow）引擎与权重**，修复 v4.3.0 高频聊天响应过平缓、长程隐状态漂移偏负及主动表达后难以回暖的问题。
+
+完整版 `dsh-world@0.9.7` 依赖同版本的 `dsh-world-core@0.9.7`。
+
+### 升级说明（面向三批用户）
+
+- **新用户**：开箱即用 VA-CfC v4.4.2（48 维流-跳分离连续时间引擎、276 参数动态 `cfc-adapter-v3`）。
+- **老用户**：`archive.sqlite`、`conversations/`、日记、自述与旧版权重目录零迁移；在控制台「VA-CfC」页下载安装 `v4.4.2` 后，跨维度升级（24/32 维 → 48 维）会自动安全重置隐状态并清理不兼容的旧夜训样本与补丁，按当前心境坐标锚定起跑，保留已投递线索与近期念头。
+- **宿主已有会话但未用过插件的用户**：补读（`catchUp`）与归档范围规则不变，开启 VA-CfC 后直接按 v4.4.2 推演。
+
+### VA-CfC v4.4.2（流-跳分离 Jump-Flow）
+
+- **流-跳两步推演（`packages/core/src/cfc/engine.ts`）**：`onEvent()` 对 `va_cfc_v4_4*` 权重拆分连续时间演化（Flow：按距上次事件的真实 `rawDt` 走空事件输入）与瞬时液态跳变（Jump：按固定单位步长注入事件脉冲），解决高频短间隔（20–60 秒）聊天时单步更新率被 `1 - exp(-rate * dt)` 压扁至 ~3% 的问题，同时保留 3 分钟闹钟与多小时静默的精确连续时间流；继续向下兼容 `v4.1 / v4.2 / v4.3` 权重。
+- **v4.4.2 权重与回放清单（`packages/core/src/cfc/weights.ts`）**：切换至 `20.5K_48_64_32` 胜出权重（20,068 参数、48 维隐状态、276 参数 `cfc-adapter-v3`，405 KB）与新版回放包（248 KB），补齐长程多轮稳态、正负对称采样与主动表达后伴侣续聊恢复；训练中真实聊天记录负责提供时间节奏与多轮脉冲分布，连续情绪演化曲线则由真实记录结合显式动力学先验合成。
+- **控制台与测试同步**：更新控制台默认版本/适配器参数量展示、文档与 CI 外部权重引用，补齐 TS/Python 流-跳对齐、30 秒急跌急回弹与主动后恢复回归测试。
+
+[对比 v0.9.6 与本版改动](https://github.com/chenkezhen480/dsh-world/compare/v0.9.6...v0.9.7)
+
+## 0.9.6 — 2026-12-25
+
+本次版本精简官方电脑控制（`cua` / `cua_run_code`）系统提示词指引，并将会话压缩调整为**第一人称「我」视角**且**不再合并历史旧摘要**，解决长会话摘要滚雪球膨胀与第三人称漂移问题。
+
+完整版 `dsh-world@0.9.6` 依赖同版本的 `dsh-world-core@0.9.6`。
+
+### 升级说明（面向三批用户）
+
+- **新用户**：开箱即用精简版 CUA 系统指引，以及第一人称、仅压缩新增对话的摘要策略。
+- **老用户**：`archive.sqlite`、`conversations/`、日记与自述零迁移；下次压缩时旧 `compact-checkpoint` 摘要节点会被直接跳过并替换为上次压缩至今的新摘要（更早历史仍在 `archive.sqlite` 与日记中，可用 `memory_find` 检索；近期对话仍由 `dsh-world-history` 带回）。热会话重启 DSH 或点一次「仅应用已保存设置」即可生效精简后的 CUA 指引。
+- **宿主已有会话但未用过插件的用户**：补读（`catchUp`）与归档范围规则不变。
+
+### 改动详情
+
+- **压缩改为仅压新增对话并强制第一人称「我」**（`packages/core/src/compaction.ts`）：
+  - 在 `summaryInstruction` 与分片合并提示词中明确要求以第一人称「我」叙述自己说过的话、做过的事与感受，禁止退回第三人称「她」「他」或名字旁白。
+  - 压缩前过滤掉旧 `compact-checkpoint`（置于 `foldQuietWakes` 之后、`toolFreeMessages` 之前），移除 `extractPriorSummary`、`newOnlyNote` 与跨压缩 `merge` 步骤；以后每次压缩只总结上次压缩至今的新增对话，避免摘要逐日滚雪球膨胀及旧摘要视角惯性残留（单段超窗时的分片 `combine` 仍保留）。
+  - 过滤旧摘要后若首条消息为 `assistant`，自动补一条起始 `user` 提示以兼容消息协议。
+  - 同步更新 `tests/compaction.test.ts` 回归测试并移除已废弃的 `extractPriorSummary` 单测。
+- **精简 CUA 系统提示词指引**（`src/ecosystem/computer/cuaGuidance.ts`）：将 `RAW_GUIDANCE` 与 `PROGRAM_GUIDANCE` 的大段英文 API 文档精简为各 4 行中文要点（具体签名以工具自身 schema 与 `getCapabilities()` 为准），显著降低系统提示词体积与每轮开销。
+
+[对比 v0.9.5 与本版改动](https://github.com/chenkezhen480/dsh-world/compare/v0.9.5...v0.9.6)
+
+## 0.9.5 — 2026-12-25
+
+本次版本升级至 **VA-CfC v4.3.0**（统一引擎、动态 `cfc-adapter-v3`、去除所有数值节律提示词、全会话统一轮次生命周期与单次提交主动结算）、合入可选 **Telegram 原生 Bot API 通道**（`#189`）、抽离内核 **渠道注册表（`createChannelRegistry`）** 消除硬编码渠道清单、将 **自动联想默认词表清空并改为具体事物触发**（同步强化工具与回顾提示词），并在控制台新增自适应并排/上下（`V+A` 置顶）的 **V+A 时间折线图** 与高对比 **此刻** 坐标点。
+
+完整版 `dsh-world@0.9.5` 依赖同版本的 `dsh-world-core@0.9.5`。
+
+### 升级说明（面向三批用户）
+
+- **新用户**：开箱即用 VA-CfC v4.3.0（196 参数、零数值节律/情绪标签噪声）、`createChannelRegistry` 解耦内核、零抽象词噪声的自动联想以及全量外部渠道（均默认关闭，按需开启）。
+- **老用户**：`archive.sqlite`、`conversations/`、日记、自述与旧 `dsh-world-wechat-outgoing` / `wechatDelivery` 零迁移；控制台明确显示 `v4.3.0` 方便从 `v4.2.0` 升级；旧版 24 维 Dream pending/experience 记录在计数时自动过滤并在 `dream.tick()` 中清理，不改写已有归档原件。**自动联想迁移建议**：插件已移除内置的 23 个抽象默认词（如「上次 / 昨天 / 以前 / 记得吗」），原有 `memory-triggers.json` 会原样保留不改写；如果你或她之前往里面手动写过这些初始抽象词，**推荐打开 `<DSH_HOME>/worlds/<worldId>/memory-triggers.json` 清理掉它们**，只留具体的人名、宠物、地点、项目、作品或梗（若文件里全都是旧抽象词，直接删掉文件即可）。热会话点一次「仅应用已保存设置」或等下次压缩/新会话即可刷入新版提示词。
+- **宿主已有会话但未用过插件的用户**：补读（`catchUp`）与归档范围规则不变，无额外启动开销。
+
+### 自动联想改为具体事物驱动
+
+- **清空 23 个抽象默认触发词**：`DEFAULT_RECALL_TRIGGERS` 改为 `[]`，`recallQuery()` 统一按实体词提取（命中具体事物后只把该词传给 `memory_find`，不再整句搜索造成零命中或噪声）。
+- **强化工具与提示词引导**：更新 `memory_trigger_add` 工具说明以及内置 `world-prompt.md`（`## 我的记忆`）与 `alarm.md`（`## 每日回顾 → 认识`），引导她在日常聊天与每日回顾时把具体的人名、外号、宠物、地点、项目、作品、常玩的东西或梗记成联想词，避免记录抽象时间/元话语；控制台「会话预设 → 自动联想」同步补充空态说明。
+- **老用户建议**：升级不会改写 `memory-triggers.json`，推荐自行清理掉文件里遗留的初始抽象词（如「上次」「上回」「以前」「之前」「昨天」「记得吗」等）。
+
+### VA-CfC v4.3.0 与生命周期加固
+
+- **v4.3.0 统一引擎与动态适配器**：接入 `va_cfc_v4_3_weights.json` 与动态 `cfc-adapter-v3`，支持动态 `hidden_dim`、同步 `README.md` / `packages/core/README.md` / `NOTES.md` 与控制台动态权重版本及 `adapterDim` 展示。
+- **彻底去除数值节律提示词**：移除聊天、闹钟、反思与主动唤醒中的数值节律/档位注入（节律参考 / 效价档位 / 唤醒档位），清理 v4.3 表达唤醒中的陈旧等待术语，并收敛群聊观察 schema 为 3 字段。
+- **统一轮次生命周期与结算修复**：统一全会话轮次生命周期与单次提交主动结算；修复群聊/闹钟 DM 路由、中途 steer 后已可见 `replyText` 的结算判定（`spokeOut || replyText`）、无 `partnerAccounts` 时出站伙伴 DM 的 fail-close 以及被撤回念头的保护。
+- **可移植测试**：`tests/cfc-v43-engine.test.mjs` 与 `tests/cfc-v43-adapter.test.mjs` 改为通过 SDK 权重解析并保护 Python 对齐校验。
+
+### 控制台 VA-CfC 心境轨迹图优化
+
+- **自适应并排 / 上下布局（`V+A` 置顶）**：基于 CSS container query（`inline-size >= 680px`）在宽容器下左右并排（左 **V + A 变化折线 · 时间轴**、右 **V - A 坐标平面**），窄容器自动上下堆叠并将 **V + A 变化折线** 放在上方。
+- **放大坐标平面与 `1+1` 极值防遮挡**：收紧 `viewBox` 并把象限文字移出 `[-1, 1]` 边框外，增大内部绘图框面积约 80%；折线图纵轴按 `0.5` 自动扩展至 `±2.00` 且不再硬封顶，四角与顶/底部的 `此刻` 标签自动内收避开文字与时间刻度。
+- **高对比「此刻」标记与悬停浮层**：缩小普通事件点，将 `此刻` 改为带虚线参考线与呼吸光环（尊重 `prefers-reduced-motion`）的准星；折线图按来源类别着色（自主思考 / CfC 推送 / 自定钟 / 用户找等），悬停或聚焦显示时间、类别、`V`、`A` 与 `V+A`。
+- **修复 `.dw-va-grid` 类名撞车**：将外层容器查询类重命名为 `.dw-va-container`，避免 `stroke-width: 1` 继承到左图导致 `此刻` 出现大灰圈、四角象限文字出现大块灰边及右图热区圈显形。
+
+### 外部渠道与内核注册表
+
+- **Telegram 通道（`#189`）**：新增可选的 `telegram` 通道——插件直接走 Telegram Bot API 的 `getUpdates` 长轮询（不经过 `@xmanrui/dsh-im`）：私聊 / 群聊 / 频道帖、白名单与四类群触发（@ / text_mention / 回复 / 关键词）、引用与引用图、论坛话题、图片 / 文件 / 语音 / 视频 / 贴纸 / 相册、多气泡；7 个 `telegram_*` 工具、控制台「Telegram」状态页与「接入」开关、未读「别处的动静」；`telegram_send` 复用统一出站协议 `dsh-world-channel-outgoing`。默认关闭；见 [Telegram 模块](src/ecosystem/telegram/README.md)（审查后续项正在 PR #215 中跟进）。
+- **渠道注册表（`createChannelRegistry`）**：在 `packages/core/src/channelRegistry.ts` 新增无全局可变状态的 `ChannelRegistry`，由外层 `src/channels.ts` 的 `WORLD_CHANNELS` 集中声明并经 `src/index.ts` 与 `src/compaction.ts` 注入；移除内核 `compaction.ts`、`store.ts`、`partner.ts`、`channelIdentity.ts`、`channelSessions.ts`、`toolCatalog.ts`、`activity.ts` 等处硬编码渠道清单，同时清理 `coreApp.ts` 残留的 `cfcOutlet?` / `cfcProof?`，并同步更新 `README.md`、`CONTRIBUTING.md`、`src/ecosystem/README.md`、`packages/core/README.md`、`AGENTS.md` 与 `CLAUDE.md`（并补齐 `tests/memoryTools.test.ts` 的 `WORLD_CHANNEL_REGISTRY` 注入）。
+
+[对比 v0.9.4 与本版改动](https://github.com/chenkezhen480/dsh-world/compare/v0.9.4...v0.9.5)
+
+## 0.9.4 — 2026-12-25
+
+本次版本上线 **VA-CfC 14 天真实经历本地演化** 与 **去噪节律提示**、将 **VA-CfC 主动表达重构为正常带工具的家会话回合**、大幅优化默认 **`world-prompt.md` 与 `alarm.md` 措辞**（减少视角抽离与“扮演角色”倾向，`#212`）、新增可选只读 **QQ 空间评论动态提醒**（`#201` / `#208`）与 **匿名使用统计**，并修复 QQ 合并转发截断/私聊分隔（`#210` / `#211`）、控制台人设页说明（`#213`）、每日消费跨日显示残留以及更新脚本多项隐患。
+
+完整版 `dsh-world@0.9.4` 依赖同版本的 `dsh-world-core@0.9.4`。
+
+> **升级后重要变化：`world-prompt.md` 与 `alarm.md` 改由插件内置统一维护**
+>
+> 从 `0.9.4` 起，世界提示词（`world-prompt.md`）与闹钟/每日回顾模板（`alarm.md`）不再从世界目录加载自定义覆写，改为**由插件内置统一维护并随版本自动更新**，确保每次提示词与协议优化（如 `#212` 去角色化措辞）都能自动生效。
+> - **正在聊的热会话**：升级重启后，如需让当前家会话立刻刷入新版世界提示词，在 World 控制台点一次 **「仅应用已保存设置」** 即可（或等下次压缩/新会话自动刷新）。
+> - **以前自定义过 `world-prompt.md` 或 `alarm.md` 的老用户**：原文件仍**完整保留在世界目录、不会被删除**；控制台「世界提示词」页会提示检测到的旧文件位置，如有需要保留的额外约定，直接复制到 **「人设 → 补充」** 即可。
+
+### 升级说明（面向三批用户）
+
+- **新用户**：开箱即用插件统一维护的新版 `world-prompt.md` / `alarm.md`、默认关闭回复前预览（省首字等待与费用）、正常带工具的 VA-CfC 主动表达与 14 天本地心境演化，以及透明可随时关闭的匿名使用统计。
+- **老用户**：`archive.sqlite`、`conversations/`、日记、自述与 `cfc/state.json` 零迁移；旧 `world-prompt.md` / `alarm.md` 原文件保留不删，运行时自动切换至插件内置新版模板（额外约定可迁入「人设 → 补充」）；旧 `qq-cfc-proofs.json` 不再读写但保留原文件，微信旧 `cfc:` 残留任务在轮询时安全撤回不误发。
+- **宿主已有会话但未用过插件的用户**：补读（`catchUp`）与归档范围规则不变。
+
+### 世界提示词、每日回顾与控制台说明（#212、#213）
+
+- **清理角色化/扮演视角措辞（`#212`）**：
+  - `packages/core/templates/world-prompt.md`：移除「人设之外」，改以自然第一人称描述自述的用途；润色开头表达直接度与平等相处措辞，去除硬编码 `TA`。
+  - `packages/core/templates/alarm.md`：每日回顾「我」段移除「人设已有的内容」，改为「只写现在的自己，已经写过的不用重抄……」。
+  - `packages/core/src/compaction.ts`：同步近期聊天记录跳过前缀「这是我最近的聊天记录」（同时兼容旧前缀）。
+- **修正人设页说明并提示第一人称写作（`#213`）**：按实际拼装顺序展示 `「我」→ 世界提示词 → 这里的人设`，明确不会自动带入 DSH 系统人设，建议用第一人称填写；预览卡片更名为「人设预览」并修正空态文案。
+
+### VA-CfC 本地演化、去噪与主动回合重构
+
+- **14 天真实经历本地演化**：新增 149 参数本地适配器、TypeScript 精确反传与 Huber+BCE Worker 训练器，支持 14 天真实互动经历自动收集、防漂移护栏与出厂重置；控制台以演化状态卡片替代旧手动评分按钮。
+- **心境输出去噪与省流**：
+  - 移除 10 桶情绪形容词，改为校准对称死区的 `-3..+3` 节律参考，独处反思去标签化；
+  - `previewInput` 默认关闭（可设 `cfc.llm.preview: true` 显式开启），新增零额外请求的跨时段聊天惯性（间隔 ≥ 2 小时）；
+- **主动表达改为正常带工具的家会话回合**：
+  - 移除对 `dsh-world-cfc-trigger` 的私有 JSON 拦截与工具剥离，改为与闹钟轮一致的正常对话轮（保留全部工具，可自主选择在屋里说话或调 `qq_send` / `wechat_send`），移除多余的 `proactiveChannel` / `cfcOutlet` / `cfcProof` 硬路由；
+  - 修复主动回合选择沉默（`silent`）或回合末尾条件变化时的结算状态机问题，恢复 `proactive-sent` / `proactive-silent` 的 Dream 经验采集，纯跨渠道外发回合也会进入情绪观察。
+
+### QQ 与生活线
+
+- **QQ 空间评论提醒（`#201` / `#208`）**：新增可选、只读的 QQ 空间评论动态提醒，按需送入家会话。
+- **QQ 合并转发与私聊合批体验（`#210` / `#211`）**：合并转发增加单节点 200 字与总长截断标注及结束边界 `【合并转发结束】`；私聊多条连发聚合分隔符由 `\n` 改为 `\n\n`。
+- **每日花费跨日显示重置**：修复快照未校验日期导致的跨日消费残留，按配置时区 00:00 立即归零显示，并在控制台「今日花费」卡片标注重置时间。
+
+### 匿名使用统计与更新脚本加固
+
+- **匿名使用统计（默认开启、随时可关）**：通过 `<DSH_HOME>/telemetry.json` 在多世界间按人共享随机安装 ID，仅向只写统计接口上报匿名 ID、版本号、运行模式（`full`/`core`）、是否开启 VA-CfC、日/月估算花费与总 Token、是否含未知价格模型；**绝不上传任何聊天记录、日记、人设、账号或 API Key**。控制台概览页顶部提供透明告知条、底部（阳台卡片之后）提供常驻设置卡（完整版 `dsh-world` 与独立包 `dsh-world-core` 均可用），也支持 `telemetry.enabled: false` 与 `DSH_WORLD_TELEMETRY=0` 彻底关闭。
+- **更新脚本加固（`scripts/update-world.mjs` & 控制台更新命令）**：
+  - 备份与指纹校验跳过 `<DSH_HOME>/worlds/.senses/`（不再把数 GB 可重下虚拟环境与权重复制进 `backups/`）；
+  - `pnpm add` 附加 `--config.minimum-release-age=0`，避免刚发版的同版本 `dsh-world-core` 被 pnpm 观察期拦住；
+  - 进程检测补全 DSH 0.3 `lib/bin.js` 与 `dsh web` CLI 进程；
+  - profile 直接声明 `dsh-world-core` 依赖时允许跟随升级不再误判回滚；
+  - Windows PowerShell 更新命令改用独立临时目录并在结束后自动清理。
+
+[对比 v0.9.3 与本版改动](https://github.com/chenkezhen480/dsh-world/compare/v0.9.3...v0.9.4)
+
+## 0.9.3 — 2026-12-24
+
+本次汇总版本将 VA-CfC 升级至 **v4.2.0**（新增回复预期头并移除硬锁门控）、上线心境轨迹卡片、落地统一渠道出站协议 **`dsh-world-channel-outgoing`**、将近期记忆块改为按单条计（默认 100 条）、大幅提升 Windows 微信适配器稳定性并适配 `4.2.1.57` / `4.2.2.8`，同时修复了前缀缓存被替换打穿、`opencode-go` `MissingSessionID`、QQ 拆分与持久化、CUA 权限边界等多项问题，并完成 `DSH 0.3.0-rc.5` 兼容验证。
+
+完整版 `dsh-world@0.9.3` 依赖同版本的 `dsh-world-core@0.9.3`。
+
+### 升级说明（面向三批用户）
+
+- **新用户**：开箱即用。默认 `llm-inline`（四档 `expectLevel`）评分、近期记忆块默认 100 条原文、微信与 QQ 出站统一写入 `dsh-world-channel-outgoing`。
+- **老用户**：零迁移平滑升级。已有 `archive.sqlite`、`conversations/`、日记、自述与旧 `dsh-world-wechat-outgoing` / `wechatDelivery` 记录全部保留且兼容读写；已移除插件内置 `local-qwen` 向量评分与 Python/Qwen 下载，旧配置自动回退家会话大模型评分并在控制台提示（不会改动用户自己的本地向量服务）；使用旧版 v4.1.0 权重的世界仍可无损兼容并按需升级 v4.2.0。
+- **宿主已有会话但未用过插件的用户**：补读（`catchUp`）与归档范围规则不变，回放时自动保留最新送达回执。
+
+### VA-CfC v4.2.0 与心境体验
+
+- **支持 v4.2.0 `expect_head`**：新增连续回复预期头，内联评分器升级为四档 `expectLevel`，移除硬锁的 `partner_busy` / `waitingReply` / `waitingSince` 门控；修复 v4.1 无损保护、反思时间戳泄露、反思解除静音与 `waitingSince` 对齐。
+- **控制台心境轨迹与实时状态**：VA-CfC 页签新增**心境轨迹**卡片及 `GET /console/cfc/trail`（停止时清空并校验 V/A）；控制台状态实时展示 `replyExpectation`。
+- **移除插件内置向量评分**：不再包含 `local-qwen` 向量评分与 Python/Qwen 下载路径，减少体积与安装失败。
+- **修复 `opencode-go` 等 provider 报 HTTP 400 `MissingSessionID`**：`privateJson()`、`previewInput()`、`observeOutput()`、`reflect()` 优先透传真实 `homeSessionId`，缺失时兜底 `'dsh-world-cfc'`，消除 `CfC 心境时钟异常（event）` 与零脉冲拖低心境。
+- **稳定性与缓存修复**：
+  - 临时提醒改为**只往后追加**，不再用 `surfaceOp: 'replace'` 修改历史中段打穿前缀 KV 缓存（`#196`）；
+  - 同 step 重试时复用已产出的 CfC 预览感受（`#195`）；
+  - 开启前置感受后，`tool-calls` 保留 `finish.replayState`，工具参数错误可由 DSH 正常重试；
+  - 独处思考支持多轮查阅，并保留新念头的分享意愿。
+
+### 记忆与统一渠道出站协议
+
+- **近期记忆块按单条计（默认 100 条）**：不再将多步工具输出整轮打包成一条（`#200`），默认原文条数调至 100 条。
+- **统一渠道出站协议 `dsh-world-channel-outgoing`**：在 `packages/core/src/channelDelivery.ts` 新增共用纯函数 `channelOutgoingMessage()` 与 `channelDeliveryPatch()`，接入 `qq_send` 与 `wechat_send`；归档、重放与近期记忆块统一通过 `deliveryOf(record)` 读取状态，零迁移兼容旧 `dsh-world-wechat-outgoing` / `wechatDelivery`。
+- **`memory_find` 零命中区分原因**：明确提示是早于库里最早一条记录、该时间窗无记录，还是有记录但字面未匹配。
+
+### 微信与 QQ
+
+- **适配 Windows 微信 `4.2.1.57` 与 `4.2.2.8` 原生发送**。
+- **修复 Windows 微信适配器卡死与静默停摆**：
+  - `native.py` 每次仍校验 `create_time()` 与 `name()`，重型 `open_files()` / `fileUsers()` 账号独占核验按 300s TTL 缓存，仅在首次绑定、过期、`probe()` 或异常恢复时强制重验；
+  - `adapter.py` 新增独立守护线程 `LoopWatchdog`（300s），兜底主循环、`poll`、`report`、`askWhileSending`、`speakerName` 等静默停摆场景，超时导出全线程堆栈并退出交由 supervisor 拉起。
+- **微信纯图片/表情包插话**：在家会话中不再阻塞等 `agent.whenIdle()`，改为与文本一样通过 `agent.steer` 进入当前轮次下一步。
+- **QQ**：控制台 QQ 页开放回复超时配置（`#191`）；出队持久化失败暂不重发并记录告警（`#205`）；超长纯文本与带标记段均按单条上限拆分（`#206`）。
+
+### 控制台、生活线、相册、信箱与兼容
+
+- **外观页与批量相册**：控制台新增「外观」页统一控制小屋记忆入口开关（`#191`）；`keep_photo` / `forget_photo` 支持批量存删（`#197`）。
+- **电脑控制权限边界**：放行本机普通非家会话使用 DSH 官方电脑控制，继续拦截外部渠道会话（`#204`）。
+- **信箱与闹钟**：优化出厂 `inboxIgnore` 默认过滤（`dsh-*`、shell 系等）、10 分钟同窗口重闪去抖及多条汇总头部；明确生活线闹钟作用域（不涵盖宿主定时任务）。
+- **宿主与工具链兼容**：兼容并升级测试宿主至 `DSH 0.3.0-rc.5`；兼容 pnpm 11 卸载（`--config.ignore-scripts=true`）与无码字节超限报错文案。
+- **文档与约定**：精简重写 `CLAUDE.md` 并同步根目录 `AGENTS.md`，补充渠道出站协议与微信适配器防卡死约定；`README.md` 标题调整为「0.9系列核心更新」。
+
+[对比 v0.9.2 与本版改动](https://github.com/chenkezhen480/dsh-world/compare/v0.9.2...v0.9.3)
+
 ## 0.9.2 — VA-CfC v4.1、回复前感受与内置听歌环境安装
 
 这次更新改变了她在私聊里感受一条消息的顺序。她先读你刚刚说的话，带着读完后的感受回复。等她说完，世界才根据这段完整的交流更新心境。独处时，VA-CfC 继续随时间推演她想不想思考、有没有话想说。
@@ -9,7 +196,7 @@
 ### 升级前请看
 
 1. **没有开启 VA-CfC 的用户**可以照常升级。控制台默认显示 VA-CfC 页，功能仍需主动开启。已有世界、人设、日记和聊天归档沿用原目录。同一世界只启用完整版或独立内核中的一个。
-2. **已经使用 v4.0.0 的用户**请到「World 控制台 → VA-CfC」，按页面提示选择「下载权重」或「安装环境」。无需先卸载，也无需删除旧权重。默认模式只下载[外部 v4.1.0 引擎权重](https://github.com/chenkezhen480/VA-CFC/blob/v4.1.0/v4_1/README.md)和夜训回放数据，合计约 463 KiB，安装器会校验 SHA-256。
+2. **已经使用 v4.0.0 的用户**请到「World 控制台 → VA-CfC」，按页面提示选择「下载权重」或「安装环境」。无需先卸载，也无需删除旧权重。默认模式只下载外部 v4.1.0 引擎权重和夜训回放数据（附预印本论文 [Zenodo DOI: 10.5281/zenodo.25276087](https://doi.org/10.5281/zenodo.25276087)），合计约 463 KiB，安装器会校验 SHA-256。
 3. **核对提供商和模型**。私有感受请求会将当前对话和必要的近期上下文发给已确认的家会话模型。旧版的通用勾选不会自动授权新组合。遇到未确认的组合，请在控制台阅读隐私告知后重新确认。
 4. **留意心境迁移**。跨版本更新会根据最近的心境重建引擎隐状态，停用旧版夜训偏置。只在同一版引擎上切换评分方式，会保留隐状态。权重由同一配置目录下的世界共享，心境、阈值和内心 OS 各自保存。
 5. **先了解新增请求和本地记录**。开启后，默认在回复前多一次私有感受请求，并按世界保存内心 OS 明文。若希望沿用回复后观察，可设 `cfc.llm.preview` 为 `false`。若不希望继续留样，可设 `cfc.diagnosticLog` 为 `false`。
@@ -79,7 +266,7 @@
 ### 升级前请看
 
 - **单仓双包结构**：从 `0.9.0` 起，核心能力独立打包为 `dsh-world-core@0.9.0`，完整版 `dsh-world@0.9.0` 将其作为运行时依赖。从 npm 安装或使用更新脚本升级 `dsh-world` 会自动拉取 `dsh-world-core`；**老用户的所有世界目录（`~/.dsh/worlds/<worldId>`）、归档、日记、人设与开关均零迁移无缝沿用**。请勿对同一个 `worldId` 同时启用 `dsh-world-core` 与 `dsh-world`。
-- **VA-CfC 默认关闭、权重外部化**：`dsh-world` / `dsh-world-core` 包内不包含 VA-CfC 权重 JSON 与回放数据，所有训练代码、评测与 `v4.0.0` 权重托管于独立开源仓库 [chenkezhen480/VA-CFC](https://github.com/chenkezhen480/VA-CFC)。开启前需在控制台「VA-CfC」页一键安装共享本地环境（约 2 GB 磁盘，默认 CPU 版 PyTorch 零显存占用），并勾选私有独白隐私告知。随时可点击「卸载服务」彻底清理共享环境并保留各世界 `cfc/state.json` 心境存档。
+- **VA-CfC 默认关闭、权重外部化**：`dsh-world` / `dsh-world-core` 包内不包含 VA-CfC 权重 JSON 与回放数据，权重与回放数据通过独立外部来源按需拉取（附预印本论文 [Zenodo DOI: 10.5281/zenodo.25276087](https://doi.org/10.5281/zenodo.25276087)）。开启前需在控制台「VA-CfC」页一键安装共享本地环境（约 2 GB 磁盘，默认 CPU 版 PyTorch 零显存占用），并勾选私有独白隐私告知。随时可点击「卸载服务」彻底清理共享环境并保留各世界 `cfc/state.json` 心境存档。
 - **手机端独立为外部插件**：局域网手机端（岸 · 潮生）已从主仓库移除并独立开源为 [dsh-an-shore](https://github.com/lin12318nnn/dsh-an-shore)，控制台顶部新增「手机端」标签提供配置示例与仓库入口。
 - **DSH 0.3 兼容**：新增兼容标记 `0.3.0-rc.3`、`0.3.0-rc.4`，保持兼容既有 `0.2.1-rc.2+` / `0.2.2` / `0.3.0-rc.1+`。
 

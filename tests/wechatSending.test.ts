@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createUserMessage, ToolCallId, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import { defineTool } from '@deepseek-ai/dsh-tools';
+import { deliveryOf } from 'dsh-world-core/internal/channelDelivery';
 import { createWechatModule } from '../src/ecosystem/wechat/index.ts';
 import { createWechatRecorder } from '../src/ecosystem/wechat/archive.ts';
 import { createArchiveStore } from 'dsh-world-core/internal/store';
@@ -139,7 +140,7 @@ test('a model request already in flight cannot send WeChat messages after its ag
   assert.equal(result?.type === 'tool/result' && result.data.message.isError, true);
   assert.equal(module.status().pending, 0);
   assert.equal((await (await poll()).json()).job, undefined);
-  assert.equal(agent.session.deriveMessages().some(message => message.source.kind === 'dsh-world-wechat-outgoing'), false);
+  assert.equal(agent.session.deriveMessages().some(message => message.source.kind === 'dsh-world-channel-outgoing'), false);
   assert.equal(requests.length, 2);
   assert.deepEqual(requests[1].tools ?? [], []);
 });
@@ -218,7 +219,8 @@ test('a desktop turn can send to either bound chat through persistent tools and 
   assert.equal((await post({ receipt: { adapterId: registration.adapterId, id: result.job.id, confirmed: 3, status: 'sent' } })).status, 200);
   assert.equal((await (await post({ outbox: registration })).json()).job, undefined);
   const confirmed = (await store.readPage({ limit: 10 })).records.find(item => item.recordId === result.job.id)!;
-  assert.equal(confirmed.wechatDelivery?.status, 'sent');
+  assert.equal(confirmed.delivery?.status, 'sent');
+  assert.equal(deliveryOf(confirmed)?.status, 'sent');
   agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '问问阿明' }] }));
   await agent.whenIdle();
   const privateSend = agent.session.snapshotEvents().findLast(event => event.type === 'tool/result');
@@ -367,7 +369,7 @@ test('an unconfigured target is rejected without queuing or archiving words as s
   agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '主动说话' }] })); await agent.whenIdle();
   const failed = agent.session.snapshotEvents().find(event => event.type === 'tool/result');
   assert.equal(failed?.type === 'tool/result' && failed.data.message.isError, true);
-  assert.ok(!agent.session.deriveMessages().some(message => message.source.kind === 'dsh-world-wechat-outgoing'));
+  assert.ok(!agent.session.deriveMessages().some(message => message.source.kind === 'dsh-world-channel-outgoing'));
   assert.equal(await sending.poll(registration), undefined);
 });
 
@@ -414,9 +416,9 @@ for (const receiptWins of [false, true]) test(`removed targets unblock valid wor
   assert.equal(sending.status().pending, 1);
   assert.equal(sending.status().uncertain, receiptWins ? 0 : 1);
   const { records } = await store.readPage({ limit: 10 });
-  assert.equal(records.find(row => row.recordId === first.id)?.wechatDelivery?.status, receiptWins ? 'sent' : 'uncertain');
+  assert.equal(deliveryOf(records.find(row => row.recordId === first.id)!)?.status, receiptWins ? 'sent' : 'uncertain');
   const waiting = records.find(row => row.content.includes('还未领取的回复'));
-  assert.equal(waiting?.wechatDelivery?.status, 'failed');
+  assert.equal(deliveryOf(waiting!)?.status, 'failed');
   assert.deepEqual(await sending.poll(remaining), valid);
   await ask();
   const notices = requests.at(-1)!.messages.filter(message => message.source?.kind === 'dsh-world-wechat-delivery');
@@ -426,7 +428,7 @@ for (const receiptWins of [false, true]) test(`removed targets unblock valid wor
   assert.ok(notices.every(message => message.source?.kind === 'dsh-world-wechat-delivery' && message.source.worldId === 'test'));
   await sending.receipt({ id: first.id, confirmed: 1, status: 'sent' }, registration.adapterId);
   const confirmed = (await store.readPage({ limit: 10 })).records.find(row => row.recordId === first.id);
-  assert.equal(confirmed?.wechatDelivery?.status, 'sent', 'a late receipt can still confirm delivery');
+  assert.equal(deliveryOf(confirmed!)?.status, 'sent', 'a late receipt can still confirm delivery');
 });
 
 test('a sticker the library does not have is refused when queued, not discovered later as a failed send', async t => {
@@ -460,7 +462,7 @@ test('claimed sends survive a host restart and group-origin sends respect the ho
   await agent.whenIdle(); await world.flush();
   const claimed = await sending.poll(registration); assert.ok(claimed);
   assert.equal((await store.readPage({ limit: 10 })).records.length, 0);
-  assert.match(JSON.stringify(agent.session.snapshotEvents()), /dsh-world-wechat-outgoing/);
+  assert.match(JSON.stringify(agent.session.snapshotEvents()), /dsh-world-channel-outgoing/);
   await sending.stop();
   sending = createWechatSending({ ctx, file, worldId: 'test', ...createWechatRecorder(store, 'test', isHome) });
   assert.deepEqual(await sending.poll(registration), claimed);
@@ -472,10 +474,10 @@ test('claimed sends survive a host restart and group-origin sends respect the ho
   const expanded = createWorldRuntime(ctx, { ...config, archiveScope: 'workspace' }, store, { prompt: { names: { companion: '鲸鲸', partner: '伙伴' } }, isHome, archiveSession: () => true });
   await expanded.start(); cleanup.push(() => expanded.stop()); await expanded.flush();
   let recovered = (await store.readPage({ limit: 10 })).records.find(record => record.recordId === claimed.id);
-  assert.equal(recovered?.wechatDelivery?.status, 'sent', 'scope expansion preserves the receipt already confirmed outside shared memory');
+  assert.equal(recovered?.delivery?.status, 'sent', 'scope expansion preserves the receipt already confirmed outside shared memory');
   await sending.receipt({ id: claimed.id, confirmed: 3, status: 'sent' }, registration.adapterId);
   recovered = (await store.readPage({ limit: 10 })).records.find(record => record.recordId === claimed.id);
-  assert.equal(recovered?.wechatDelivery?.confirmed, 3);
+  assert.equal(recovered?.delivery?.confirmed, 3);
 });
 
 test('a send never becomes deliverable when its originating session cannot be flushed', async t => {
@@ -486,7 +488,7 @@ test('a send never becomes deliverable when its originating session cannot be fl
   for (const tool of sending.tools) cleanup.push(agent.ctx.tools.register(tool));
   await sending.poll(registration);
   const off = ctx.on('session/flush', async session => {
-    if (session.id === agent.id && session.snapshotEvents().some(event => event.type === 'user/message' && event.data.source.kind === 'dsh-world-wechat-outgoing')) throw new Error('source disk failure');
+    if (session.id === agent.id && session.snapshotEvents().some(event => event.type === 'user/message' && event.data.source.kind === 'dsh-world-channel-outgoing')) throw new Error('source disk failure');
   });
   try {
     agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '试着发送' }] })); await agent.whenIdle();
@@ -547,37 +549,4 @@ test('wechat_chats rejects zero limit but preserves zero offset', async t => {
   assert.match(msgText(2), /must be an integer/);
   assert.equal(results[3]!.data.message.isError, false);
   assert.deepEqual(JSON.parse(msgText(3)), base);
-});
-
-test('CfC WeChat queue can only release a current binding and settles only the authenticated, complete receipt', async t => {
-  const { ctx, root, cleanup } = await hostFixture(t, () => textResponse('unused'));
-  const receipts: string[] = [];
-  let current = true;
-  const sending = createWechatSending({ ctx, file: join(root, 'cfc-outbox.sqlite'), worldId: 'test',
-    cfcAllowed: () => current,
-    cfcReceipt: (receipt, target) => receipts.push(`${receipt.id}:${target}:${receipt.status}`),
-    receipt: async () => assert.fail('CfC receipt handled by unrelated message recorder'),
-  });
-  cleanup.push(() => sending.stop());
-  assert.equal(await sending.poll(registration), undefined);
-  const id = 'a'.repeat(64);
-  const { signal } = new AbortController();
-  assert.equal(sending.cfcSend(id, 'family@chatroom', 'home', 'not authorized', signal), 'failed');
-  assert.equal(sending.cfcSend(id, 'owner', 'home', '正文', signal), 'unknown');
-  assert.equal(sending.cfcSend(id, 'owner', 'home', '正文', signal), 'unknown', 'stable ID, no second row');
-  assert.equal(sending.cfcProof(id, 'owner'), undefined);
-  assert.deepEqual((await sending.poll(registration))?.messages, [{ type: 'text', text: '正文' }]);
-  await assert.rejects(sending.receipt({ id, confirmed: 1, status: 'sent' }, '2'.repeat(32)), /归属其他适配器/);
-  await assert.rejects(sending.receipt({ id, confirmed: 0, status: 'sent' }, registration.adapterId), /无效/);
-  assert.deepEqual(receipts, []);
-  await sending.receipt({ id, confirmed: 1, status: 'sent' }, registration.adapterId);
-  assert.deepEqual(receipts, [`${id}:owner:sent`]);
-  assert.equal(sending.cfcProof(id, 'owner'), 'sent');
-  assert.equal(sending.cfcProof(id, 'family@chatroom'), undefined);
-  const stale = 'b'.repeat(64);
-  assert.equal(sending.cfcSend(stale, 'owner', 'home', '不能偷发', signal), 'unknown');
-  current = false;
-  assert.equal(await sending.poll(registration), undefined);
-  assert.equal(sending.cfcProof(stale, 'owner'), 'failed');
-  assert.deepEqual(receipts, [`${id}:owner:sent`, `${stale}:owner:failed`]);
 });

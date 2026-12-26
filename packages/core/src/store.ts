@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { ArchiveCursor, ConversationRecord, DeliveryState, PageQuery, RecordPage, WorldConfig } from './types.ts';
 import { formatLocalTime } from './timeContext.ts';
 import { partnerChannel, type PartnerWords } from './life/partner.ts';
+import type { ChannelRegistry } from './channelRegistry.ts';
 import type { SpeakerIdentity } from './channelIdentity.ts';
 import { createMemoryStore } from './memoryStore.ts';
 import { NON_BLANK_CONTENT } from './archiveContent.ts';
@@ -14,7 +15,7 @@ export interface ExportProgress { sessionId: string; nextSeq: number; turn: numb
 interface StoredRow { sequence: number; day: string; body: string }
 const pageSize = 128;
 
-export function createArchiveStore(config: WorldConfig & { root: string }, faults?: Faults) {
+export function createArchiveStore(config: WorldConfig & { root: string }, faults?: Faults, channels?: ChannelRegistry) {
   // The world id becomes a directory name.
   if (!validWorldId(config.worldId)) throw new TypeError('dsh-world: invalid worldId');
   const worldRoot = join(config.root, 'worlds', config.worldId);
@@ -167,14 +168,15 @@ export function createArchiveStore(config: WorldConfig & { root: string }, fault
     const nextCursor: ArchiveCursor | undefined = rows.length > query.limit && last && lastRecord ? { date: last.day, occurredAt: lastRecord.occurredAt, recordId: lastRecord.recordId, maxSequence } : undefined;
     return { records, ...(nextCursor ? { nextCursor } : {}) };
   }
-  async function updateRecord(recordId: string, revise: (record: ConversationRecord) => Pick<ConversationRecord, 'content' | 'wechatDelivery'> & Partial<SpeakerIdentity>): Promise<void> {
+  async function updateRecord(recordId: string, revise: (record: ConversationRecord) => Pick<ConversationRecord, 'content' | 'delivery' | 'wechatDelivery'> & Partial<SpeakerIdentity>): Promise<void> {
     transaction(() => {
       const row = db.prepare('SELECT day, body FROM records WHERE recordId=? LIMIT 1').get(recordId) as unknown as StoredRow | undefined;
       if (!row) throw new Error('Archive record not found');
       const record = decode(row);
       const updated = { ...record, ...revise(record) };
       const body = JSON.stringify(updated);
-      if (updated.wechatDelivery) db.prepare('UPDATE channelDeliveries SET body=? WHERE recordId=?').run(JSON.stringify(updated.wechatDelivery), recordId);
+      const deliveryState = updated.delivery ?? updated.wechatDelivery;
+      if (deliveryState) db.prepare('UPDATE channelDeliveries SET body=? WHERE recordId=?').run(JSON.stringify(deliveryState), recordId);
       if (body === row.body) return;
       db.prepare('UPDATE records SET body=? WHERE recordId=?').run(body, recordId);
       db.prepare("UPDATE archiveMeta SET value=value+1 WHERE key='revision'").run();
@@ -189,15 +191,16 @@ export function createArchiveStore(config: WorldConfig & { root: string }, fault
   }
   /** Backfill archived DSH/bridge input and recognized external speakers, private chats only. Legacy QQ group batches mix speakers. */
   function latestPartnerMessage(accounts: ReadonlySet<string>, now: Date): PartnerWords | undefined {
+    const partnerChannels = channels?.partnerChannelIds() ?? [];
     const row = db.prepare(`SELECT body, COALESCE(json_extract(body,'$.sentAt'),occurredAt) AS messageTime
       FROM records WHERE messageTime<=? AND ${NON_BLANK_CONTENT} AND json_extract(body,'$.role')='user'
       AND ((json_extract(body,'$.channel') IS NULL AND json_extract(body,'$.speakerId') IS NULL)
-        OR (json_extract(body,'$.channel') IN ('qq','wechat') AND json_extract(body,'$.conversationType')='private'
+        OR (json_extract(body,'$.channel') IN (SELECT value FROM json_each(?)) AND json_extract(body,'$.conversationType')='private'
           AND json_extract(body,'$.speakerId') IN (SELECT value FROM json_each(?))))
-      ORDER BY messageTime DESC, recordId DESC LIMIT 1`).get(now.toISOString(), JSON.stringify([...accounts]));
+      ORDER BY messageTime DESC, recordId DESC LIMIT 1`).get(now.toISOString(), JSON.stringify(partnerChannels), JSON.stringify([...accounts]));
     if (!row) return;
     const record = JSON.parse(String(row.body)) as ConversationRecord;
-    return { at: Date.parse(String(row.messageTime)), text: record.content, channel: partnerChannel(record.channel ?? record.speakerId?.split(':')[0]) };
+    return { at: Date.parse(String(row.messageTime)), text: record.content, channel: partnerChannel(record.channel ?? record.speakerId?.split(':')[0], channels) };
   }
   /** Records in the order they were archived, after a point: what is new since then. */
   function readSince(sequence: number, limit = pageSize): { sequence: number; record: ConversationRecord }[] {

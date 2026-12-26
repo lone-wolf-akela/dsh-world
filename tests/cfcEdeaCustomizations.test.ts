@@ -150,13 +150,22 @@ test('selfName relaxes reflection ^我 constraint and renders custom self-refere
   }], () => true, '伊蒂娅');
   assert.ok(thoughts?.includes('这些是伊蒂娅当时的感受。伊蒂娅只把它们当作背景'));
 
-  const mood = renderMood({
+  const alarmMood = renderMood({
     valence: 0.3, arousal: 0.1, mood_label: 'warm_content',
     expression_urge: 0.2, reflection_urge: 0.1, followup_urge: 0.2, recall_urge: 0.1,
     action: 'none', blocked_by: null, clue_id: null,
   }, { now: Date.now(), moment: { kind: 'alarm' }, selfName: '伊蒂娅' });
-  assert.ok(mood.includes('【此刻心境】伊蒂娅现在温暖满足'));
-  assert.ok(mood.includes('这是伊蒂娅醒来时的感受'));
+  assert.equal(alarmMood, '');
+
+  const mood = renderMood({
+    valence: 0.3, arousal: 0.1, mood_label: 'warm_content',
+    expression_urge: 0.8, reflection_urge: 0.1, followup_urge: 0.2, recall_urge: 0.1,
+    action: 'expression', blocked_by: null, clue_id: null,
+  }, { now: Date.now(), moment: { kind: 'expression' }, selfName: '伊蒂娅' });
+  assert.ok(mood.includes('【主动唤醒参考】'));
+  assert.ok(mood.includes('伊蒂娅刚独自想了一会儿'));
+  assert.ok(mood.includes('伊蒂娅自己决定聊什么'));
+  assert.ok(!mood.includes('我'));
 
   const makeHost = (payload: object): CfcPrivateHost => ({
     protocol: 'dsh-world-cfc-private-v1',

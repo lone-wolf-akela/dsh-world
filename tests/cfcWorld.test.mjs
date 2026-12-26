@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInlineAffectScorer } from 'dsh-world-core/internal/cfc/inlineScorer';
 import { createWorldCfc } from 'dsh-world-core/internal/cfc/world';
 
 test('World CfC saves the stop view without moving the anchor and resumes the same curve', t => {
@@ -18,9 +19,11 @@ test('World CfC saves the stop view without moving the anchor and resumes the sa
   assert.equal(cfc.moodNotice('alarm'), undefined);
   const owner = cfc.start();
   assert.ok(owner);
-  assert.match(cfc.moodNotice('alarm').text, /【此刻心境】/);
+  assert.equal(cfc.moodNotice('alarm'), undefined);
   assert.equal(cfc.moodNotice('chat'), undefined);
-  assert.ok(cfc.event(owner, { type: 'self_emotional_hook', ts: '2026-12-14T15:00:00+08:00' }));
+  assert.ok(cfc.event(owner, { type: 'self_emotional_hook', ts: '2026-12-14T15:00:00+08:00', pulse_v: -0.9, pulse_a: 0.7 }));
+  assert.equal(cfc.moodNotice('alarm'), undefined);
+  assert.equal(cfc.moodNotice('chat'), undefined);
   const original = JSON.parse(readFileSync(stateFile)).checkpoint.anchor;
   now = new Date('2026-12-14T07:04:00Z');
   cfc.stop();
@@ -44,7 +47,7 @@ test('active follow-up freezes the claim, sends once, and only its confirmed roo
   t.after(() => rmSync(worldDir, { recursive: true, force: true }));
   const { mkdirSync, writeFileSync } = await import('node:fs');
   mkdirSync(join(worldDir, 'cfc'));
-  const { createCfcSdk } = await import('dsh-world-core/internal/cfc/sdk');
+  const { createCfcSdk, resolveCfcWeightFile } = await import('dsh-world-core/internal/cfc/sdk');
   const { engine, weightsId } = createCfcSdk();
   const ts = '2026-12-14T15:00:00+08:00';
   engine.onEvent({ ts, type: 'self_emotional_hook' });
@@ -55,9 +58,9 @@ test('active follow-up freezes the claim, sends once, and only its confirmed roo
   const trigger = new Promise(resolve => { resolveTrigger = resolve; });
   let sends = 0;
   const cfc = createWorldCfc({ worldId: 'w', worldDir, timeZone: 'Asia/Shanghai', observeOnly: false, moodPrompt: true,
-    now: () => new Date('2026-12-14T07:15:00Z'), alarm: () => ({}), dreamIdle: () => true,
-    proactive: () => ({ homeSessionId: 'home', allow: () => true, enqueue(id, prompt) { sends++; assert.match(prompt, /约 15 分钟/); resolveTrigger(id); return true; } }),
-    role: { modelPath: 'test', embedding: () => ({ embedPair: async () => [1, ...new Array(127).fill(0)], close: () => {} }) },
+    now: () => new Date('2026-12-14T07:25:00Z'), alarm: () => ({}), dreamIdle: () => true,
+    proactive: () => ({ homeSessionId: 'home', allow: () => true, enqueue(id, prompt) { sends++; assert.match(prompt, /此刻心里有想找对方说点什么的念头/); assert.doesNotMatch(prompt, /节律参考|效价档位|距上次事件|还没等到回应/); resolveTrigger(id); return true; } }),
+    inlineScorer: createInlineAffectScorer(),
     fault: code => assert.fail(code),
   });
   t.after(() => cfc.stop());
@@ -67,23 +70,18 @@ test('active follow-up freezes the claim, sends once, and only its confirmed roo
   clearTimeout(timeout);
   assert.equal(sends, 1);
   assert.equal(cfc.recordDreamFeedback(id, { source: 'partner', outcome: 'welcomed' }), false);
-  const scope = cfc.reserveRoom({ homeSessionId: 'home', turn: 2, triggerId: id, current: () => true });
-  assert.ok(scope);
-  const marker = 'DO-NOT-PERSIST-THIS-INNER-VOICE';
-  await scope.onRole({ reply: '房间消息', innerVoice: marker, expectsReply: false }, scope.signal);
+  assert.equal(cfc.startTrigger(id), true);
   assert.equal(JSON.parse(readFileSync(stateFile)).pending.length, 1);
-  const at = Date.parse('2026-12-14T07:15:00Z');
-  cfc.roomEvent('home', { type: 'assistant/message', time: at, data: { turn: 2, stream: [], message: { content: [{ type: 'text', text: '房间消息' }] } } });
-  cfc.roomEvent('home', { type: 'turn/end', time: at, data: { turn: 2, reason: { kind: 'completed' } } });
-  cfc.roomEvent('home', { type: 'turn/end', time: at, data: { turn: 2, reason: { kind: 'completed' } } });
+  cfc.settleTrigger(id, 'sent');
+  cfc.settleTrigger(id, 'sent');
   assert.equal(cfc.dreamTargets().length, 1);
   assert.equal(cfc.recordDreamFeedback(id, { source: 'partner', outcome: 'welcomed' }), true);
   assert.equal(cfc.dreamTargets().length, 0);
   assert.equal(cfc.recordDreamFeedback(id, { source: 'partner', outcome: 'rejected' }), false);
   const raw = readFileSync(stateFile, 'utf8');
+  assert.equal(JSON.parse(raw).pending.length, 0);
   assert.equal(JSON.parse(raw).terminal.filter(entry => entry.id === id).length, 1);
   assert.equal(JSON.parse(raw).dream.pending.length, 1);
-  assert.ok(!raw.includes(marker));
   cfc.stop();
   cfc.start();
   assert.equal(cfc.dreamTargets().length, 0);
@@ -92,7 +90,7 @@ test('active follow-up freezes the claim, sends once, and only its confirmed roo
 test('room restart accepts an exact persisted visible proof, ignores uncertain receipts and does not redispatch', async t => {
   const worldDir = mkdtempSync(join(tmpdir(), 'dsh-cfc-recover-'));
   t.after(() => rmSync(worldDir, { recursive: true, force: true }));
-  const { createCfcSdk } = await import('dsh-world-core/internal/cfc/sdk');
+  const { createCfcSdk, resolveCfcWeightFile } = await import('dsh-world-core/internal/cfc/sdk');
   const { createCfcDeliveryLedger } = await import('dsh-world-core/internal/cfc/delivery');
   const { contentDigest } = await import('dsh-world-core/internal/cfc/nativeChat');
   const { roomDeliveryProof } = await import('dsh-world-core/internal/cfc/roomProof');
@@ -127,14 +125,15 @@ test('room restart accepts an exact persisted visible proof, ignores uncertain r
   const state = JSON.parse(readFileSync(file));
   assert.equal(state.pending.length, 0);
   assert.equal(state.terminal.filter(entry => entry.id === turn.id && entry.status === 'sent').length, 1);
-  assert.equal(state.checkpoint.anchor.unansweredHookActive, true);
+  assert.ok(state.waitingSince);
+  assert.equal(state.checkpoint.afterEvent.reply_expectation, undefined);
 });
 
 test('upgrading a legacy v3.2 cfc/state.json to v4 migrates smoothly without faults, preserving recentThoughts and resetting incompatible h/dream', async t => {
   const worldDir = mkdtempSync(join(tmpdir(), 'dsh-cfc-migrate-'));
   t.after(() => rmSync(worldDir, { recursive: true, force: true }));
   const { mkdirSync, writeFileSync } = await import('node:fs');
-  const { createCfcSdk } = await import('dsh-world-core/internal/cfc/sdk');
+  const { createCfcSdk, resolveCfcWeightFile } = await import('dsh-world-core/internal/cfc/sdk');
   const { weightsId } = createCfcSdk();
   mkdirSync(join(worldDir, 'cfc'));
   const file = join(worldDir, 'cfc', 'state.json');
@@ -193,7 +192,8 @@ test('upgrading a legacy v3.2 cfc/state.json to v4 migrates smoothly without fau
   const migrated = JSON.parse(readFileSync(file, 'utf8'));
   assert.equal(migrated.weightsId, weightsId);
   assert.equal(migrated.checkpoint.weightsId, weightsId);
-  assert.equal(Array.isArray(migrated.checkpoint.anchor.h) && migrated.checkpoint.anchor.h.length === 24, true);
+  const expectedHiddenDim = JSON.parse(readFileSync(resolveCfcWeightFile('engine'), 'utf8')).hidden_dim;
+  assert.equal(Array.isArray(migrated.checkpoint.anchor.h) && migrated.checkpoint.anchor.h.length === expectedHiddenDim, true);
   assert.equal(migrated.checkpoint.anchor.lastEventTs, '2026-12-17T10:15:00+08:00');
   assert.deepEqual(migrated.checkpoint.anchor.deliveredClueIds, ['clue-old']);
   assert.deepEqual(migrated.checkpoint.anchor.reflectedRefs, ['ref-old']);
@@ -203,4 +203,26 @@ test('upgrading a legacy v3.2 cfc/state.json to v4 migrates smoothly without fau
   assert.equal(migrated.revision, 7);
   assert.equal(migrated.waitingSince, undefined);
   assert.notEqual(cfc.snapshot().current.mood_label, 'restless');
+});
+
+test('World CfC trail refills committed archive points on start and adds a drift point each tick', async t => {
+  const worldDir = mkdtempSync(join(tmpdir(), 'dsh-cfc-trail-world-'));
+  t.after(() => rmSync(worldDir, { recursive: true, force: true }));
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  mkdirSync(join(worldDir, 'cfc'));
+  const marker = 'DO-NOT-LEAK-INNER-VOICE';
+  writeFileSync(join(worldDir, 'cfc', 'inner-voice.jsonl'), JSON.stringify({ stage: 'committed', kind: 'chat',
+    ts: '2026-12-14T14:30:00+08:00', valence: .25, arousal: -.15, innerVoice: marker }) + '\n');
+  const faults = [];
+  const cfc = createWorldCfc({ worldId: 'w', worldDir, timeZone: 'Asia/Shanghai', observeOnly: true,
+    moodPrompt: false, now: () => new Date('2026-12-14T07:00:00Z'), alarm: () => ({}), fault: code => faults.push(code) });
+  t.after(() => cfc.stop());
+  assert.ok(cfc.start());
+  assert.deepEqual(cfc.trail(), [{ t: '2026-12-14T14:30:00+08:00', v: .25, a: -.15, k: 'chat' }]);
+  await new Promise(resolve => setTimeout(resolve, 1300));
+  const trail = cfc.trail();
+  assert.equal(trail.length, 2);
+  assert.equal(trail[1].k, undefined);
+  assert.ok(!JSON.stringify(trail).includes(marker));
+  assert.deepEqual(faults, []);
 });

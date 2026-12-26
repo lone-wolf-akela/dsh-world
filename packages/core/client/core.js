@@ -158,6 +158,47 @@ function worldConsole(react, worldId, createExtension) {
       '.dw-block-limits{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr));gap:8px;margin-top:10px}.dw-block-limits label{display:grid;gap:4px;min-width:0}.dw-block-limits input{box-sizing:border-box;width:100%;min-width:0}',
       '.dw pre.dw-diary{white-space:pre-wrap;margin:10px 0 0;font-family:var(--serif)}',
       '.dw select{font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:6px;padding:2px 6px}',
+      '.dw-va-container{container:va-charts/inline-size}',
+      '.dw-va-charts{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;align-items:stretch}',
+      '.dw-va-col{min-width:0;display:flex;flex-direction:column}',
+      '.dw-va-col-plot{border-top:1px dashed var(--line);padding-top:12px}',
+      '.dw-va-plot{display:block;width:100%;max-width:480px;aspect-ratio:208/228;margin:0;overflow:visible}',
+      '.dw-va-wrap{position:relative;width:100%;max-width:480px;margin:4px auto 0}',
+      '.dw-va-wrap .dw-va-plot{margin:0}',
+      '.dw-va-frame{fill:color-mix(in srgb,var(--gold) 4%,transparent);stroke:var(--line);stroke-width:.006}',
+      '.dw-va-axis{stroke:var(--line);stroke-width:.005;stroke-dasharray:.02 .02}',
+      '.dw-va-guide{stroke:var(--ink);stroke-opacity:.32;stroke-width:.005;stroke-dasharray:.018 .018;pointer-events:none}',
+      '.dw-va-quad{font:.065px var(--serif);fill:var(--soft);letter-spacing:.006px}',
+      '.dw-va-path{stroke:var(--gold);stroke-width:.011;stroke-linecap:round;pointer-events:none}',
+      '.dw-va-event{stroke:#fffaf0;stroke-width:.006;cursor:pointer;transition:opacity .12s}',
+      '.dw-va-event:hover,.dw-va-event:focus-visible{stroke:var(--ink);stroke-width:.012;outline:none}',
+      '.dw-va-now-halo{fill:none;stroke:var(--ink);stroke-width:.009;stroke-opacity:.55;transform-box:fill-box;transform-origin:center;pointer-events:none}',
+      '.dw-va-now-ring{fill:var(--dsw-alias-background-primary,#fffaf0);stroke:var(--ink);stroke-width:.011;cursor:pointer}',
+      '.dw-va-now-core{fill:var(--ink);pointer-events:none}',
+      '.dw-va-now-label{font:.068px var(--serif);font-weight:600;fill:var(--ink);paint-order:stroke;stroke:var(--dsw-alias-background-primary,#fffaf0);stroke-width:.022;stroke-linejoin:round;pointer-events:none}',
+      '@media (prefers-reduced-motion:no-preference){.dw-va-now-halo{animation:dw-va-pulse 2.2s ease-out infinite}}',
+      '@keyframes dw-va-pulse{from{transform:scale(.95);opacity:.65}to{transform:scale(1.95);opacity:0}}',
+      '.dw-va-legend{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 12px;margin-top:8px;font-size:11.5px;color:var(--soft)}',
+      '.dw-va-legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:-1px}',
+      '.dw-va-legend i.dw-va-swatch-now{background:var(--ink);box-shadow:0 0 0 1.5px var(--dsw-alias-background-primary,#fffaf0),0 0 0 2.5px var(--ink)}',
+      '.dw-va-subhead{margin:0 0 8px;font:600 12px var(--serif);letter-spacing:.08em;color:var(--soft)}',
+      '.dw-va-line-wrap{position:relative;width:100%;margin-block:auto}',
+      '@container va-charts (inline-size >= 680px){.dw-va-charts{grid-template-columns:minmax(0,1.06fr) minmax(300px,1fr);gap:20px}.dw-va-col-plot{border-top:0;padding-top:0;border-left:1px dashed var(--line);padding-inline-start:20px}.dw-va-wrap{max-width:none}.dw-va-plot{max-width:none}}',
+      '.dw-va-line-svg{display:block;width:100%;height:auto;overflow:visible}',
+      '.dw-va-grid{stroke:var(--line);stroke-width:1}',
+      '.dw-va-zero{stroke:var(--soft);stroke-width:1;stroke-opacity:.5;stroke-dasharray:4 4}',
+      '.dw-va-tick{font:10.5px ui-monospace,SFMono-Regular,Consolas,monospace;fill:var(--soft);font-variant-numeric:tabular-nums}',
+      '.dw-va-series{fill:none;stroke:var(--gold);stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;pointer-events:none}',
+      '.dw-va-line-dot{stroke:#fffaf0;stroke-width:1.4;pointer-events:none}',
+      '.dw-va-line-now-ring{fill:var(--dsw-alias-background-primary,#fffaf0);stroke:var(--ink);stroke-width:1.8;pointer-events:none}',
+      '.dw-va-line-now-core{fill:var(--ink);pointer-events:none}',
+      '.dw-va-line-now-label{font:600 10.5px var(--serif);fill:var(--ink);paint-order:stroke;stroke:var(--dsw-alias-background-primary,#fffaf0);stroke-width:3;stroke-linejoin:round;pointer-events:none}',
+      '.dw-va-hit{fill:transparent;cursor:pointer;outline:none}',
+      '.dw-va-tip{position:absolute;z-index:5;pointer-events:none;transform:translate(-50%,-115%);min-width:140px;max-width:240px;padding:6px 9px;border-radius:8px;border:1px solid var(--line);background:var(--dsw-alias-background-primary,#fffaf0);color:var(--ink);box-shadow:0 8px 20px -8px color-mix(in srgb,#000 35%,transparent);font-size:11.5px;line-height:1.45;font-variant-numeric:tabular-nums;white-space:nowrap}',
+      '.dw-va-tip.left{transform:translate(-8%,-115%)}.dw-va-tip.right{transform:translate(-92%,-115%)}.dw-va-tip.below{transform:translate(-50%,18%)}.dw-va-tip.left.below{transform:translate(-8%,18%)}.dw-va-tip.right.below{transform:translate(-92%,18%)}',
+      '.dw-va-tip-head{display:flex;align-items:center;gap:6px;font-weight:600}',
+      '.dw-va-tip-head i{display:inline-block;width:7px;height:7px;border-radius:50%;flex:none}',
+      '.dw-va-tip-meta{color:var(--soft);font-size:10.5px}',
       '@media (prefers-reduced-motion:reduce){.dw *{animation:none!important;transition:none!important}}',
     ].join('')
     function ensureStyle() {
@@ -300,14 +341,14 @@ function worldConsole(react, worldId, createExtension) {
       }
       var preview = renderPersona(persona)
       return h('div', { className: 'dw-pane' },
-        h(Card, { title: '我是谁' }, h('div', { className: 'dw-muted' }, '这里写的会取代 DSH 自带的默认身份（“You are an AI agent powered by DeepSeek Harness.”）。如果你已经在 DSH 里设过系统人设，这里写的会排在它后面。'), LAYERS.map(function (layer) {
+        h(Card, { title: '我是谁' }, h('div', { className: 'dw-muted' }, '在这个世界的会话中，系统提示词按「我」→ 世界提示词 → 这里的人设 的顺序组装。DSH 里的系统人设不会自动带入，需要保留的内容可以复制到这里。建议尽量用第一人称（「我…」）来写，减少视角割裂。'), LAYERS.map(function (layer) {
           var common = { id: 'dw-' + layer.key, value: persona[layer.key] || '', onChange: function (e) { set(layer.key, e.target.value) } }
           return h('div', { className: 'dw-layer', key: layer.key },
             h('label', { htmlFor: common.id }, layer.key),
             layer.rows === 1 ? h('input', Object.assign({ type: 'text', className: 'dw-name', placeholder: '比如：鲸鲸' }, common)) : h('textarea', Object.assign({ rows: layer.rows }, common)),
             h('small', null, layer.hint))
         })),
-        h(Card, { title: '我读到的样子', delay: 80 }, preview ? h('pre', { className: 'dw-preview' }, preview) : h('div', { className: 'dw-muted' }, '还什么都没写。我现在沿用 DSH 自带的默认身份和你在 DSH 里设的系统人设。')),
+        h(Card, { title: '人设预览', delay: 80 }, preview ? h('pre', { className: 'dw-preview' }, preview) : h('div', { className: 'dw-muted' }, '还没有填写人设。世界提示词仍然生效，留空不会恢复 DSH 的默认身份或系统人设。')),
         h('div', { className: 'dw-bar' },
           h('button', { className: 'dw-btn primary', disabled: !dirty || busy, onClick: save }, busy ? '保存中…' : '保存人设'),
           h('span', { className: msg.indexOf('失败') >= 0 ? 'dw-bad' : 'dw-muted' }, msg || (dirty ? '有改动还没保存' : ''))))
@@ -335,12 +376,11 @@ function worldConsole(react, worldId, createExtension) {
       ]
     }
 
-    /** 世界提示词模板：自己的一份，或插件自带的。升级不会改你自己的一份。 */
+    /** 世界提示词模板：由插件内置统一维护，随版本自动更新；这里保留「我」与「认识目录」注入上限设置及只读预览。 */
     function PromptEditor() {
       var state = useState(null), prompt = state[0], setPrompt = state[1]
-      var textState = useState(''), text = textState[0], setText = textState[1]
       var msgState = useState(''), msg = msgState[0], setMsg = msgState[1]
-      function load() { api('prompts').then(function (b) { setPrompt(Object.assign({}, b.worldPrompt, { selfMaxChars: b.selfMaxChars, wikiCatalogMaxChars: b.wikiCatalogMaxChars })); setText(b.worldPrompt.text) }, function (e) { setMsg('读取失败：' + (e.message || e)) }) }
+      function load() { api('prompts').then(function (b) { setPrompt(Object.assign({}, b.worldPrompt, { selfMaxChars: b.selfMaxChars, wikiCatalogMaxChars: b.wikiCatalogMaxChars })) }, function (e) { setMsg('读取失败：' + (e.message || e)) }) }
       function savedLimit(field, value) {
         setPrompt(function (current) { return Object.assign({}, current, { [field]: value }) })
       }
@@ -348,19 +388,17 @@ function worldConsole(react, worldId, createExtension) {
       var wikiLimit = usePromptLimit(prompt && prompt.wikiCatalogMaxChars, 'wikiCatalogMaxChars', 'wiki-catalog-limit', '「认识目录」注入上限（字）', savedLimit)
       useEffect(load, [])
       if (!prompt) return h('div', { className: 'dw-muted' }, msg || '读取中…')
-      function save(value, done) {
-        post('world-prompt', { text: value }).then(function () { setMsg(done); load() }, failedTo(setMsg))
-      }
+      var legacyFiles = list(prompt.legacyFiles)
       return h('div', { className: 'dw-pane' },
         h(Card, { title: '世界提示词' },
           selfLimit, wikiLimit,
-          h('div', { style: { marginBottom: 8 } }, h('span', { className: 'dw-chip' }, prompt.custom ? '你自己的一份' : '插件自带'), ' ',
-            h('span', { className: 'dw-muted' }, '可用 {{name}} {{partner}} {{homeTitle}} {{roomDir}} {{diaryDir}} {{wikiDir}} {{selfFile}} {{selfMaxChars}} 和 {{#home}}…{{/home}} 等，见 README')),
-          h('textarea', { className: 'dw-code', value: text, onChange: function (e) { setText(e.target.value); setMsg('') } })),
-        h('div', { className: 'dw-bar' },
-          h('button', { className: 'dw-btn primary', disabled: text === prompt.text, onClick: function () { save(text, '已保存。想让家会话下轮生效，可点击「仅应用已保存设置」。') } }, '保存'),
-          prompt.custom ? h('button', { className: 'dw-btn', onClick: function () { if (window.confirm('删掉你自己的这份，换回插件自带的模板？')) save('', '已换回插件自带的模板。') } }, '恢复默认') : null,
-          h('span', { className: msg.indexOf('失败') >= 0 ? 'dw-bad' : 'dw-muted' }, msg)))
+          h('div', { style: { marginBottom: 8 } }, h('span', { className: 'dw-chip' }, '插件内置 · 随版本自动更新'), ' ',
+            h('span', { className: 'dw-muted' }, '世界提示词与闹钟模板由插件统一维护。额外想长期生效的约定可以直接写在「人设 → 补充」里。')),
+          legacyFiles.length ? h('div', { className: 'dw-muted', style: { marginBottom: 10, padding: '8px 10px', border: '1px solid var(--line)', borderRadius: 8 } },
+            '检测到旧版自定义模板文件已不再加载（原文件仍保留在磁盘未被删除），如需沿用其中内容可复制到「人设 → 补充」：',
+            legacyFiles.join('、')) : null,
+          h('pre', { className: 'dw-preview' }, prompt.text || '')),
+        msg ? h('div', { className: 'dw-bar' }, h('span', { className: msg.indexOf('失败') >= 0 ? 'dw-bad' : 'dw-muted' }, msg)) : null)
     }
 
     function HomeApply(props) {
@@ -444,7 +482,7 @@ function worldConsole(react, worldId, createExtension) {
           hasAutoRecall ? h('div', { className: 'dw-setting', style: { marginTop: 0 } },
             h('span', { style: { flex: 1 } }, h('b', null, '自动联想'), h('span', { className: 'dw-muted' }, ' · ' + (props.autoRecall ? '已开启' : '已关闭'))),
             h('button', { className: 'dw-btn', disabled: recallBusy, onClick: toggleAutoRecall }, recallBusy ? '保存中…' : props.autoRecall ? '关闭' : '开启')) : null,
-          hasAutoRecall ? h('div', { className: 'dw-muted' }, '新消息命中下方关键词时，首步自动检索最多 3 条记忆引子。') : null,
+          hasAutoRecall ? h('div', { className: 'dw-muted' }, '新消息提到下方具体事物关键词时，首步自动按该词检索最多 3 条记忆引子。') : null,
           triggers.length ? h('div', { style: { marginTop: 8 } },
             h('div', { className: 'dw-muted' }, '联想关键词（共 ' + triggers.length + ' 个）'),
             h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 } },
@@ -454,7 +492,8 @@ function worldConsole(react, worldId, createExtension) {
             triggerPages > 1 ? h('div', { className: 'dw-setting' },
               h('button', { className: 'dw-btn', disabled: triggerAt === 0, onClick: function () { setTriggerPage(triggerAt - 1) } }, '上一页'),
               h('span', { className: 'dw-muted' }, '第 ' + (triggerAt + 1) + ' / ' + triggerPages + ' 页'),
-              h('button', { className: 'dw-btn', disabled: triggerAt === triggerPages - 1, onClick: function () { setTriggerPage(triggerAt + 1) } }, '下一页')) : null) : null,
+              h('button', { className: 'dw-btn', disabled: triggerAt === triggerPages - 1, onClick: function () { setTriggerPage(triggerAt + 1) } }, '下一页')) : null)
+            : hasAutoRecall ? h('div', { className: 'dw-muted', style: { marginTop: 6 } }, '还没有联想关键词。她会在聊天或每日回顾里用 memory_trigger_add 添加具体的人名、宠物、地点、项目或话题。') : null,
           h(Status, { msg: recallMsg })) : null)
     }
 
@@ -487,7 +526,7 @@ function worldConsole(react, worldId, createExtension) {
       return h(Card, { title: '今日花费', delay: 240 },
         h('div', null, h('span', { className: 'dw-big' + (over ? ' dw-bad' : '') }, '¥' + spent.toFixed(2)), h('span', { className: 'dw-muted' }, daily == null ? ' · 不限额' : ' / ¥' + Number(daily).toFixed(2) + ' 每天')),
         daily != null ? h('div', { className: 'dw-meter' }, h('i', { style: { width: Math.min(100, daily > 0 ? Math.round(spent / daily * 100) : 100) + '%' } })) : null,
-        h('div', { className: 'dw-muted', style: { marginTop: 4 } }, '只算家里的花费，按 DeepSeek 官方价与峰谷时段估算。超过后提醒我一次。'),
+        h('div', { className: 'dw-muted', style: { marginTop: 4 } }, '只算家里的花费，按 DeepSeek 官方价与峰谷时段估算（' + (props.zone || '本地时区') + ' 每日 00:00 重置）。超过后提醒我一次。'),
         turns.length ? h('div', { className: 'dw-turns' },
           h('div', { className: 'dw-muted dw-turns-head' }, '最近 ' + turns.length + ' 次对话（每次从开始到结束）· token：命中缓存 / 未命中 / 输出'),
           turns.slice(at * TURNS_PER_PAGE, (at + 1) * TURNS_PER_PAGE).map(function (turn, i) {
@@ -556,12 +595,13 @@ function worldConsole(react, worldId, createExtension) {
         }, failedTo(setMsg))
       }
       return h(Card, { title: '记忆', delay: 180 }, mem ? [
-        h('div', { key: 'm' }, h('span', { className: 'dw-big' }, inBlock + turns), h('span', { className: 'dw-muted' }, ' / ' + total + ' 个位置 · 笔记 ' + inBlock + ' 条 + 原文 ' + turns + ' 轮')),
+        h('div', { key: 'm' }, h('span', { className: 'dw-big' }, inBlock + turns), h('span', { className: 'dw-muted' }, ' / ' + total + ' 个位置 · 笔记 ' + inBlock + ' 条 + 原文 ' + turns + ' 条')),
         h('div', { key: 'b', className: 'dw-meter' }, h('i', { style: { width: (total ? Math.min(100, Math.round((inBlock + turns) / total * 100)) : 0) + '%' } })),
         h('div', { key: 'd', className: 'dw-muted' }, '约 ' + mem.approxTokens + ' token · 归档 ' + mem.records + ' 条 · 来自 ' + mem.sessions + ' 个会话' + (mem.retiredNotes ? ' · 移出笔记的 ' + mem.retiredNotes + ' 条' : '')),
+        typeof mem.chatChars === 'number' ? h('div', { key: 'sz', className: 'dw-muted' }, '聊天 ' + mem.chatChars + ' 字 · 目录 ' + (mem.catalogChars || 0) + ' 字 · 笔记 ' + (mem.notesChars || 0) + ' 字') : null,
         notes && notes.failure ? h('div', { key: 'nf', className: 'dw-muted', role: 'status' }, '笔记暂时读不到。' + notes.failure) : null,
         block ? h('div', { key: 'block' },
-          h('div', { className: 'dw-block-limits' }, limitField('notes', '笔记条数'), limitField('turns', '原文轮数')),
+          h('div', { className: 'dw-block-limits' }, limitField('notes', '笔记条数'), limitField('turns', '原文条数')),
           h('div', { className: 'dw-muted' }, block.custom ? '两项独立读取，填 0 可停用对应内容。' : '沿用以前的分配。保存后按两项分别读取，填 0 可停用对应内容。'),
           h('div', { className: 'dw-setting' },
             h('button', { className: 'dw-btn', disabled: saving, onClick: function () { saveBlock(false) } }, '保存记忆块'),
@@ -863,6 +903,237 @@ function worldConsole(react, worldId, createExtension) {
         h(Status, { msg: msg }))
     }
     /** 微信：适配器每约 2 秒来问一次，最近一次来问的时间就是连接状态；两个读取参数在它下次来问时同步。 */
+    var TRAIL_KINDS = {
+      chat: ['聊天', '#c49a52', '用户找'],
+      group: ['群聊', '#5e9696', '群聊'],
+      alarm: ['闹钟', '#7a8f6a', '自定钟'],
+      followup: ['追问', '#c4553a', 'CfC 推送'],
+      expression: ['分享', '#d98a4e', 'CfC 推送'],
+      recall: ['回忆', '#6f7fb3', 'CfC 推送'],
+      reflection: ['自主思考', '#9a6fb0', '自主思考'],
+    }
+    var VA_VIEW = { x: -1.04, y: -1.14, w: 2.08, h: 2.28 }
+    var VA_QUADRANTS = [['愉快 · 激动', .98, -1.05, 'end'], ['愉快 · 放松', .98, 1.10, 'end'], ['低落 · 乏力', -.98, 1.10, 'start'], ['难受 · 紧张', -.98, -1.05, 'start']]
+    function signedVa(n) { return (n >= 0 ? '+' : '') + Number(n).toFixed(2) }
+    function trailKindLabel(kind) {
+      var info = kind && TRAIL_KINDS[kind]
+      if (!info) return '漂移'
+      return info[2] && info[2] !== info[0] ? info[0] + '（' + info[2] + '）' : info[0]
+    }
+    function trailTip(item, zone, leftPct, topPct) {
+      var isNow = item.isNow === true
+      var info = item.k && TRAIL_KINDS[item.k]
+      var color = isNow ? 'var(--ink)' : info ? info[1] : 'var(--gold)'
+      var title = isNow ? '此刻' : trailKindLabel(item.k)
+      var align = leftPct < 20 ? ' left' : leftPct > 80 ? ' right' : ''
+      var vert = topPct < 26 ? ' below' : ''
+      var sum = item.v + item.a
+      return h('div', {
+        className: 'dw-va-tip' + align + vert,
+        role: 'tooltip',
+        style: { left: leftPct.toFixed(2) + '%', top: topPct.toFixed(2) + '%' },
+      },
+        h('div', { className: 'dw-va-tip-head' },
+          h('i', { style: { background: color } }),
+          h('span', null, title)),
+        item.t ? h('div', { className: 'dw-va-tip-meta' }, local(item.t, zone)) : null,
+        h('div', null, 'V ' + signedVa(item.v) + ' · A ' + signedVa(item.a) + ' · V+A ' + signedVa(sum)))
+    }
+    /** V-A 平面：x = 效价，y = -唤醒度（向上为高唤醒）。越早的路线越淡；「此刻」用高对比准星与常驻标签置顶。 */
+    function TrailPlot(props) {
+      var pts = list(props.points), n = pts.length, zone = props.zone
+      var cur = props.now || pts[n - 1]
+      var hoverState = useState(null), hovered = hoverState[0], setHovered = hoverState[1]
+      var label = n
+        ? '最近 24 小时心境轨迹，共 ' + n + ' 个点，从 V ' + signedVa(pts[0].v) + ' A ' + signedVa(pts[0].a) + ' 移到 V ' + signedVa(cur.v) + ' A ' + signedVa(cur.a)
+        : '最近 24 小时还没有心境轨迹'
+      var kids = [
+        h('rect', { key: 'frame', x: -1, y: -1, width: 2, height: 2, rx: .04, className: 'dw-va-frame' }),
+        h('line', { key: 'ax', x1: -1, y1: 0, x2: 1, y2: 0, className: 'dw-va-axis' }),
+        h('line', { key: 'ay', x1: 0, y1: -1, x2: 0, y2: 1, className: 'dw-va-axis' }),
+      ]
+      VA_QUADRANTS.forEach(function (q, i) { kids.push(h('text', { key: 'q' + i, x: q[1], y: q[2], textAnchor: q[3], className: 'dw-va-quad' }, q[0])) })
+      for (var i = 1; i < n; i++) {
+        kids.push(h('line', { key: 's' + i, x1: pts[i - 1].v, y1: -pts[i - 1].a, x2: pts[i].v, y2: -pts[i].a, className: 'dw-va-path', strokeOpacity: (.14 + .76 * i / (n - 1)).toFixed(3) }))
+      }
+      var seen = {}
+      pts.forEach(function (p, i) {
+        var kind = p.k && TRAIL_KINDS[p.k]
+        if (!kind) return
+        seen[p.k] = true
+        var title = local(p.t, zone) + ' ' + trailKindLabel(p.k) + ' · V ' + signedVa(p.v) + ' A ' + signedVa(p.a) + ' · V+A ' + signedVa(p.v + p.a)
+        kids.push(h('circle', {
+          key: 'e' + i, cx: p.v, cy: -p.a, r: .022, fill: kind[1], fillOpacity: .86, className: 'dw-va-event', tabIndex: 0,
+          onMouseEnter: function () { setHovered({ t: p.t, v: p.v, a: p.a, k: p.k }) },
+          onMouseLeave: function () { setHovered(null) },
+          onFocus: function () { setHovered({ t: p.t, v: p.v, a: p.a, k: p.k }) },
+          onBlur: function () { setHovered(null) },
+        }, h('title', null, title)))
+      })
+      // Keyed by the newest stored point so the outer reticle pulse stays distinct without resetting on every poll.
+      if (cur) {
+        var cx = cur.v, cy = -cur.a
+        var flipX = cx > .52
+        var nowY = cy < -.72 ? cy + .095 : cy > .72 ? cy - .072 : cy + .022
+        var nowTitle = '此刻' + (cur.t ? '（' + local(cur.t, zone) + '）' : '') + ' · V ' + signedVa(cur.v) + ' A ' + signedVa(cur.a) + ' · V+A ' + signedVa(cur.v + cur.a)
+        kids.push(h('g', { key: 'now-' + (n ? pts[n - 1].t : cur.t) },
+          h('line', { x1: cx, y1: -1, x2: cx, y2: 1, className: 'dw-va-guide' }),
+          h('line', { x1: -1, y1: cy, x2: 1, y2: cy, className: 'dw-va-guide' }),
+          h('circle', { cx: cx, cy: cy, r: .056, className: 'dw-va-now-halo' }),
+          h('circle', {
+            cx: cx, cy: cy, r: .044, className: 'dw-va-now-ring', tabIndex: 0,
+            onMouseEnter: function () { setHovered({ t: cur.t, v: cur.v, a: cur.a, isNow: true }) },
+            onMouseLeave: function () { setHovered(null) },
+            onFocus: function () { setHovered({ t: cur.t, v: cur.v, a: cur.a, isNow: true }) },
+            onBlur: function () { setHovered(null) },
+          }, h('title', null, nowTitle)),
+          h('circle', { cx: cx, cy: cy, r: .019, className: 'dw-va-now-core' }),
+          h('text', {
+            x: flipX ? cx - .068 : cx + .068,
+            y: nowY,
+            textAnchor: flipX ? 'end' : 'start',
+            className: 'dw-va-now-label',
+          }, '此刻')))
+      }
+      var tip = null
+      if (hovered) {
+        var leftPct = (hovered.v - VA_VIEW.x) / VA_VIEW.w * 100
+        var topPct = (-hovered.a - VA_VIEW.y) / VA_VIEW.h * 100
+        tip = trailTip(hovered, zone, leftPct, topPct)
+      }
+      var legend = Object.keys(TRAIL_KINDS).filter(function (k) { return seen[k] }).map(function (k) {
+        return h('span', { key: k }, h('i', { style: { background: TRAIL_KINDS[k][1] } }), TRAIL_KINDS[k][0])
+      })
+      return h('div', { className: 'dw-va-col dw-va-col-plot' },
+        h('div', { className: 'dw-va-subhead' }, 'V - A 坐标平面'),
+        h('div', { className: 'dw-va-wrap' },
+          h('svg', { viewBox: VA_VIEW.x + ' ' + VA_VIEW.y + ' ' + VA_VIEW.w + ' ' + VA_VIEW.h, role: 'img', 'aria-label': label, className: 'dw-va-plot' }, kids),
+          tip),
+        h('div', { className: 'dw-va-legend' },
+          legend,
+          cur ? h('span', { key: 'now-swatch' }, h('i', { className: 'dw-va-swatch-now' }), '此刻') : null,
+          h('span', { key: 'axes' }, '横轴效价 V，纵轴唤醒度 A；越早的路线越淡')))
+    }
+    /** V + A 时间折线图：x 轴为时间，y 轴为 V+A；按来源类型着色，悬停显示具体时间与 VA 值。 */
+    function TrailSumChart(props) {
+      var zone = props.zone
+      var hoverState = useState(null), hovered = hoverState[0], setHovered = hoverState[1]
+      var raw = list(props.points).filter(function (p) {
+        return p && Number.isFinite(p.v) && Number.isFinite(p.a) && Number.isFinite(Date.parse(p.t))
+      }).map(function (p) {
+        return { t: p.t, ms: Date.parse(p.t), v: p.v, a: p.a, k: p.k, sum: p.v + p.a, isNow: false }
+      }).sort(function (a, b) { return a.ms - b.ms })
+      var now = props.now && Number.isFinite(props.now.v) && Number.isFinite(props.now.a) && Number.isFinite(Date.parse(props.now.t))
+        ? { t: props.now.t, ms: Date.parse(props.now.t), v: props.now.v, a: props.now.a, sum: props.now.v + props.now.a, isNow: true }
+        : null
+      if (now) {
+        if (!raw.length || now.ms > raw[raw.length - 1].ms) raw.push(now)
+        else raw[raw.length - 1] = Object.assign({}, raw[raw.length - 1], { v: now.v, a: now.a, sum: now.sum, isNow: true })
+      }
+      var W = 440, H = 310, padL = 46, padR = 22, padT = 24, padB = 34
+      var plotW = W - padL - padR, plotH = H - padT - padB
+      if (!raw.length) {
+        return h('div', { className: 'dw-va-col' },
+          h('div', { className: 'dw-va-subhead' }, 'V + A 变化折线 · 时间轴'),
+          h('div', { className: 'dw-muted' }, '暂无可绘制的心境时间点。'))
+      }
+      var minT = raw[0].ms, maxT = raw[raw.length - 1].ms
+      if (maxT <= minT) { minT -= 30 * 60000; maxT += 30 * 60000 }
+      var absMax = 0.5
+      raw.forEach(function (p) { if (Math.abs(p.sum) > absMax) absMax = Math.abs(p.sum) })
+      var maxY = Math.max(0.5, Math.ceil(absMax * 2) / 2)
+      var sx = function (ms) { return padL + (ms - minT) / (maxT - minT) * plotW }
+      var sy = function (val) { return padT + (maxY - val) / (2 * maxY) * plotH }
+      var poly = raw.map(function (p) { return sx(p.ms).toFixed(1) + ',' + sy(p.sum).toFixed(1) }).join(' ')
+      var yTicks = [maxY, maxY / 2, 0, -maxY / 2, -maxY]
+      var xCount = maxT - minT > 10 * 60000 ? 4 : 2
+      var kids = []
+      yTicks.forEach(function (val, i) {
+        var y = sy(val)
+        kids.push(h('line', { key: 'gy' + i, x1: padL, y1: y, x2: W - padR, y2: y, className: val === 0 ? 'dw-va-zero' : 'dw-va-grid' }))
+        if (i === 0 || i === 2 || i === 4) {
+          kids.push(h('text', { key: 'ty' + i, x: padL - 7, y: y + 3.5, textAnchor: 'end', className: 'dw-va-tick' }, signedVa(val)))
+        }
+      })
+      for (var xi = 0; xi <= xCount; xi++) {
+        var tMs = minT + (maxT - minT) * (xi / xCount)
+        var x = sx(tMs)
+        kids.push(h('text', {
+          key: 'tx' + xi, x: x, y: H - 8,
+          textAnchor: xi === 0 ? 'start' : xi === xCount ? 'end' : 'middle',
+          className: 'dw-va-tick',
+        }, clock(new Date(tMs).toISOString(), zone)))
+      }
+      if (raw.length > 1) kids.push(h('polyline', { key: 'series', points: poly, className: 'dw-va-series' }))
+      var seen = {}
+      raw.forEach(function (p, i) {
+        var px = sx(p.ms), py = sy(p.sum)
+        var info = p.k && TRAIL_KINDS[p.k]
+        if (p.k && info) seen[p.k] = true
+        var title = (p.isNow ? '此刻 · ' : '') + local(p.t, zone) + ' ' + trailKindLabel(p.k) + ' · V ' + signedVa(p.v) + ' A ' + signedVa(p.a) + ' · V+A ' + signedVa(p.sum)
+        if (p.isNow) {
+          kids.push(h('circle', { key: 'nd' + i, cx: px, cy: py, r: 5.5, className: 'dw-va-line-now-ring' }))
+          kids.push(h('circle', { key: 'nc' + i, cx: px, cy: py, r: 2.3, className: 'dw-va-line-now-core' }))
+          kids.push(h('text', {
+            key: 'nl' + i,
+            x: px > W - 56 ? px - 9 : px + 9,
+            y: py < padT + 14 ? py + 14 : py > H - padB - 14 ? py - 10 : py + 4,
+            textAnchor: px > W - 56 ? 'end' : 'start',
+            className: 'dw-va-line-now-label',
+          }, '此刻'))
+        } else {
+          kids.push(h('circle', {
+            key: 'pt' + i, cx: px, cy: py, r: info ? 4.4 : 2.7,
+            fill: info ? info[1] : 'var(--gold)', fillOpacity: info ? .95 : .55,
+            className: 'dw-va-line-dot',
+          }))
+        }
+        kids.push(h('circle', {
+          key: 'hit' + i, cx: px, cy: py, r: 10, className: 'dw-va-hit', tabIndex: 0,
+          onMouseEnter: function () { setHovered(Object.assign({}, p, { x: px, y: py })) },
+          onMouseLeave: function () { setHovered(null) },
+          onFocus: function () { setHovered(Object.assign({}, p, { x: px, y: py })) },
+          onBlur: function () { setHovered(null) },
+        }, h('title', null, title)))
+      })
+      var tip = hovered ? trailTip(hovered, zone, hovered.x / W * 100, hovered.y / H * 100) : null
+      var label = '最近 24 小时 V+A 时间折线图，共 ' + raw.length + ' 个点，纵轴范围 ' + signedVa(-maxY) + ' 到 ' + signedVa(maxY)
+      var legendKeys = ['reflection', 'followup', 'expression', 'recall', 'alarm', 'chat', 'group'].filter(function (k) {
+        return k === 'reflection' || k === 'expression' || k === 'alarm' || k === 'chat' || seen[k]
+      })
+      return h('div', { className: 'dw-va-col' },
+        h('div', { className: 'dw-va-subhead' }, 'V + A 变化折线 · 时间轴'),
+        h('div', { className: 'dw-va-line-wrap' },
+          h('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': label, className: 'dw-va-line-svg' }, kids),
+          tip),
+        h('div', { className: 'dw-va-legend' },
+          legendKeys.map(function (k) {
+            return h('span', { key: k }, h('i', { style: { background: TRAIL_KINDS[k][1] } }), TRAIL_KINDS[k][0] + (TRAIL_KINDS[k][2] && TRAIL_KINDS[k][2] !== TRAIL_KINDS[k][0] ? '（' + TRAIL_KINDS[k][2] + '）' : ''))
+          }),
+          h('span', { key: 'now-swatch' }, h('i', { className: 'dw-va-swatch-now' }), '此刻'),
+          h('span', { key: 'sum-note' }, '纵轴为 V+A（效价+唤醒度），悬停圆点查看具体 VA')))
+    }
+    /** 轨迹不在快照里：每次快照带来新的此刻，再单独拉一次。 */
+    function MoodTrail(props) {
+      var cfc = props.cfc, state = cfc.state
+      var pointsState = useState([]), points = pointsState[0], setPoints = pointsState[1]
+      var errState = useState(''), err = errState[0], setErr = errState[1]
+      useEffect(function () {
+        if (!cfc.running) { setPoints([]); setErr(''); return }
+        var live = true
+        api('cfc/trail').then(function (r) { if (live) { setPoints(list(r && r.points)); setErr('') } }, function (e) { if (live) setErr('读取失败：' + (e.message || e)) })
+        return function () { live = false }
+      }, [cfc.running, state && state.ts])
+      var now = state && Number.isFinite(state.valence) && Number.isFinite(state.arousal) ? { t: state.ts, v: state.valence, a: state.arousal } : null
+      return h(Card, { title: '心境轨迹 · 最近 24 小时' },
+        cfc.running
+          ? h('div', { className: 'dw-va-container' },
+              h('div', { className: 'dw-va-charts' },
+                h(TrailSumChart, { points: points, zone: props.zone, now: now }),
+                h(TrailPlot, { points: points, zone: props.zone, now: now })))
+          : h('div', { className: 'dw-muted' }, 'VA-CfC 运行后，这里会画出她最近 24 小时的心境移动路线。'),
+        h(Status, { msg: err }))
+    }
     function cfcStatusText(cfc) {
       if (!cfc) return ''
       var env = cfc.env || {}
@@ -880,13 +1151,16 @@ function worldConsole(react, worldId, createExtension) {
             + (typeof st.reflectionUrge === 'number' && typeof st.expressionUrge === 'number'
               ? ' · 思考 ' + st.reflectionUrge.toFixed(3) + ' · 表达 ' + st.expressionUrge.toFixed(3)
               : ' · 追问 ' + Number(st.followupUrge || 0).toFixed(2) + ' · 回忆 ' + Number(st.recallUrge || 0).toFixed(2))
+            + (typeof st.replyExpectation === 'number' && Number.isFinite(st.replyExpectation)
+              ? ' · 期待 ' + st.replyExpectation.toFixed(3)
+              : '')
         }
         return '运行中'
       }
       if (env.status === 'failed' && !cfc.envReady) return '环境未就绪：' + (env.error || '检查或安装失败')
       if (!cfc.available) return '不可用：' + (cfc.reason || '未满足运行条件')
       var readyNow = cfc.envReady !== undefined ? cfc.envReady : env.status === 'ready'
-      if (!readyNow) return cfc.backend && cfc.backend.scorer === 'llm-inline' ? '未下载动力学权重' : '未安装环境'
+      if (!readyNow) return '未下载动力学权重'
       if (!cfc.enabled) return '已关闭'
       return '已开启，世界启动后生效'
     }
@@ -1153,8 +1427,8 @@ function worldConsole(react, worldId, createExtension) {
       var auditedState = useState(Boolean(cfc && cfc.audited)), audited = auditedState[0], setAudited = auditedState[1]
       var rcState = useState(String((cfc && cfc.recallThreshold) != null ? cfc.recallThreshold : 0.45)), rc = rcState[0], setRc = rcState[1]
       var exState = useState(String((cfc && cfc.expressionThreshold) != null ? cfc.expressionThreshold : 0.45)), ex = exState[0], setEx = exState[1]
-      var dreamTargetsState = useState([]), dreamTargets = dreamTargetsState[0], setDreamTargets = dreamTargetsState[1]
       var dreamMsgState = useState(''), dreamMsg = dreamMsgState[0], setDreamMsg = dreamMsgState[1]
+      var confirmResetDreamState = useState(false), confirmResetDream = confirmResetDreamState[0], setConfirmResetDream = confirmResetDreamState[1]
       useEffect(function () { if (cfc) setAudited(Boolean(cfc.audited)) }, [
         cfc && cfc.audited,
         cfc && cfc.route && cfc.route.provider,
@@ -1162,13 +1436,8 @@ function worldConsole(react, worldId, createExtension) {
       ])
       useEffect(function () { if (cfc && cfc.recallThreshold != null) setRc(String(cfc.recallThreshold)) }, [cfc && cfc.recallThreshold])
       useEffect(function () { if (cfc && cfc.expressionThreshold != null) setEx(String(cfc.expressionThreshold)) }, [cfc && cfc.expressionThreshold])
-      useEffect(function () {
-        if (!cfc || !cfc.dream || !cfc.dream.active) { setDreamTargets([]); return }
-        api('cfc/feedback').then(function (data) { setDreamTargets(list(data && data.deliveries)) }, function () {})
-      }, [cfc && cfc.dream && cfc.dream.active, cfc && cfc.dream && cfc.dream.targets])
       if (!cfc) return h('div', { className: 'dw-pane' }, h(Card, { title: 'VA-CfC' }, h('div', { className: 'dw-muted' }, '当前世界未启用 VA-CfC 控制台。')))
       var env = cfc.env || {}, installing = env.status === 'installing', checking = env.status === 'checking', uninstalling = env.status === 'uninstalling'
-      var isInline = !cfc.backend || cfc.backend.scorer === 'llm-inline'
       var envReady = cfc.envReady !== undefined ? cfc.envReady : env.status === 'ready'
       var canUninstall = !installing && !checking && !uninstalling && (env.status === 'ready' || env.status === 'failed' || envReady)
       var pct = env.totalBytes > 0 && env.downloadedBytes >= 0 ? Math.min(100, Math.round(env.downloadedBytes * 100 / env.totalBytes)) : null
@@ -1192,17 +1461,15 @@ function worldConsole(react, worldId, createExtension) {
         setBusy(true); setMsg('')
         post('cfc/quarantine/clear', {}).then(function (res) { setBusy(false); setMsg('已归档 ' + ((res && res.cleared) || 0) + ' 条未知回执'); props.refresh() }, function (e) { setBusy(false); setMsg('清理失败：' + (e.message || e)) })
       }
-      function sendDreamFeedback(deliveryId, outcome) {
-        setBusy(true); setDreamMsg('')
-        post('cfc/feedback', { deliveryId: deliveryId, outcome: outcome }).then(function () {
-          setBusy(false); setDreamMsg('已记录夜训反馈，将在下次休眠空闲时生效')
-          setDreamTargets(function (prev) { return prev.filter(function (x) { return x.id !== deliveryId }) })
-          props.refresh()
-        }, function (e) { setBusy(false); setDreamMsg('反馈失败：' + (e.message || e)) })
-      }
       function rollbackDream() {
-        setBusy(true); setDreamMsg('')
-        post('cfc/rollback', {}).then(function () { setBusy(false); setDreamMsg('已回滚至上一版夜训权重'); props.refresh() }, function (e) { setBusy(false); setDreamMsg('回滚失败：' + (e.message || e)) })
+        setBusy(true); setDreamMsg(''); setConfirmResetDream(false)
+        post('cfc/rollback', {}).then(function () { setBusy(false); setDreamMsg('已回滚至上一版演化权重'); props.refresh() }, function (e) { setBusy(false); setDreamMsg('回滚失败：' + (e.message || e)) })
+      }
+      var weightsRev = (cfc.backend && cfc.backend.weightsRevision) || 'v4.4.2'
+      var adapterDim = Number((cfc.dream && cfc.dream.adapterDim) || 276)
+      function resetDream() {
+        setConfirmResetDream(false); setBusy(true); setDreamMsg('')
+        post('cfc/reset-dream', {}).then(function () { setBusy(false); setDreamMsg('已重置回出厂 ' + weightsRev + ' 基线（保留心境存档与日记）'); props.refresh() }, function (e) { setBusy(false); setDreamMsg('重置失败：' + (e.message || e)) })
       }
       function saveThresholds(reset) {
         var rcVal = Number(rc), exVal = Number(ex)
@@ -1216,8 +1483,11 @@ function worldConsole(react, worldId, createExtension) {
           props.refresh()
         }, function (e) { setBusy(false); setThrMsg('保存失败：' + (e.message || e)) })
       }
-      var scorerLabel = isInline ? '家会话大模型' : '本地 Qwen3-Embedding'
-      var engineLabel = 'VA-CfC v4.1'
+      var scorerLabel = '家会话大模型'
+      var engineLabel = 'VA-CfC ' + weightsRev
+      var legacyVectorNote = cfc.backend && cfc.backend.legacyVectorRemoved
+        ? '插件已移除内置的向量评分，当前改用家会话大模型评分（不会改动你自己本地的向量服务或模型）。'
+        : ''
       var reasoningNote = cfc.backend && cfc.backend.reasoning
         ? ' 思考预设：观察 ' + (cfc.backend.reasoning.observe || 'default') + ' / 思考 ' + (cfc.backend.reasoning.reflect || 'default') + ' / 主动 ' + (cfc.backend.reasoning.proactive || 'inherit') + '。'
         : ''
@@ -1244,6 +1514,7 @@ function worldConsole(react, worldId, createExtension) {
             h('span', null, h('b', null, cfcStatusText(cfc))),
             h('button', { className: 'dw-btn primary', disabled: busy || (!cfc.enabled && (!cfc.available || !envReady || !audited)), onClick: toggle }, cfc.enabled ? '关闭 VA-CfC' : '开启 VA-CfC')),
           !cfc.available && cfc.reason ? h('div', { className: 'dw-bad', style: { marginTop: 6 } }, cfc.reason) : null,
+          legacyVectorNote ? h('div', { className: 'dw-muted', role: 'status', style: { marginTop: 6 } }, legacyVectorNote) : null,
           healthEntries.length ? h('div', { style: { marginTop: 8 } }, healthEntries.map(function (item) {
             return h('div', { key: item[0], className: 'dw-bad' }, '● [' + item[0] + '] ' + item[1])
           })) : null,
@@ -1252,45 +1523,50 @@ function worldConsole(react, worldId, createExtension) {
             h('button', { className: 'dw-btn', disabled: busy, onClick: clearQuarantine }, '立即归档未知回执')) : null,
           h(Status, { msg: msg })),
         h(CfcHistoryChart, { cfc: cfc, zone: props.zone, tick: props.tick }),
-        h(Card, { title: isInline ? '情绪动力学权重（无需 Python）' : '本地向量与 Python 环境' },
+        h(MoodTrail, { cfc: cfc, zone: props.zone }),
+        h(Card, { title: '情绪动力学权重（无需 Python）' },
           KV([['共享目录', env.sharedDir || '—'], ['当前状态', cfcStatusText(cfc)]]),
-          isInline ? h('div', { className: 'dw-muted', style: { marginTop: 4 } }, '大模型评分仅需下载 VA-CfC 动力学权重与夜训回放基线，不安装 Python、PyTorch 或本地向量模型。') : null,
+          h('div', { className: 'dw-muted', style: { marginTop: 4 } }, '仅需下载 VA-CfC ' + weightsRev + ' 动力学权重与夜训回放基线，不安装 Python、PyTorch 或内置向量模型。'),
           installing && pct != null ? h('div', { className: 'dw-meter' }, h('i', { style: { width: pct + '%' } })) : null,
           env.status === 'failed' && env.error ? h('div', { className: 'dw-bad', style: { marginTop: 6 } }, env.error) : null,
           h('div', { className: 'dw-setting' },
             installing
               ? h('button', { className: 'dw-btn', disabled: busy, onClick: function () { runInstall('cancel') } }, '取消安装')
-              : h('button', { className: 'dw-btn primary', disabled: busy || checking || uninstalling, onClick: function () { runInstall(envReady ? 'recheck' : 'install') } }, envReady ? '重新检查' : env.status === 'failed' ? '重试下载' : (isInline ? '下载权重' : '安装环境')),
+              : h('button', { className: 'dw-btn primary', disabled: busy || checking || uninstalling, onClick: function () { runInstall(envReady ? 'recheck' : 'install') } }, envReady ? '重新检查' : env.status === 'failed' ? '重试下载' : '下载权重'),
             canUninstall && !confirmUninstall
               ? h('button', { className: 'dw-btn', disabled: busy, onClick: function () { setConfirmUninstall(true) } }, '卸载服务')
               : null),
           canUninstall && confirmUninstall
             ? h('div', { style: { marginTop: 8 } },
-                h('div', { className: 'dw-muted' }, isInline ? '确认卸载并清理 VA-CfC 共享权重目录？将停止服务并删除共享权重文件（保留心境存档）。' : '确认卸载 VA-CfC 本地环境？将停止服务并删除共享目录内的 Python、向量模型与权重（保留心境存档）。'),
+                h('div', { className: 'dw-muted' }, '确认卸载并清理插件的 VA-CfC 共享目录？将停止服务并删除共享权重及插件此前下载的旧文件（保留心境存档，不会改动你自己的本地向量模型）。'),
                 h('div', { className: 'dw-setting', style: { marginTop: 6 } },
                   h('button', { className: 'dw-btn primary', disabled: busy, onClick: function () { runInstall('uninstall') } }, '确认卸载'),
                   h('button', { className: 'dw-btn', disabled: busy, onClick: function () { setConfirmUninstall(false) } }, '取消')))
             : null),
         h(Card, { title: '思考与表达阈值（0.05 – 0.95，默认 0.45）' },
-          h('div', { className: 'dw-muted' }, '每次自主思考会调用家会话模型 1 至 3 次，可查阅获准的私聊记录。追问和分享共用一个表达阈值，达到阈值后仍可保持沉默。'),
+          h('div', { className: 'dw-muted' }, '每次自主思考会调用家会话模型 1 至 3 次，可查阅获准的私聊记录。所有主动开口共用一个表达阈值（调低可让她在等待斜坡上更早开口），达到阈值后仍可保持沉默。'),
           h('div', { className: 'dw-block-limits' },
             h('label', null, h('span', null, '思考与回忆阈值（仅内部唤醒）'), h('input', { type: 'text', value: rc, disabled: busy, onChange: function (e) { setRc(e.target.value) } })),
-            h('label', null, h('span', null, '表达阈值（追问与分享）'), h('input', { type: 'text', value: ex, disabled: busy, onChange: function (e) { setEx(e.target.value) } }))),
+            h('label', null, h('span', null, '表达阈值（主动开口）'), h('input', { type: 'text', value: ex, disabled: busy, onChange: function (e) { setEx(e.target.value) } }))),
           h('div', { className: 'dw-setting' },
             h('button', { className: 'dw-btn primary', disabled: busy, onClick: function () { saveThresholds(false) } }, '保存阈值'),
             h('button', { className: 'dw-btn', disabled: busy, onClick: function () { saveThresholds(true) } }, '恢复默认')),
           h(Status, { msg: thrMsg })),
-        cfc.dream && cfc.dream.active ? h(Card, { title: '夜训反馈与权重回滚' },
-          h('div', { className: 'dw-muted' }, '对近期已送达的主动表达标注偏好，夜训会在睡眠空闲时微调输出偏置；效果不理想可随时回滚上一版权重。'),
-          dreamTargets.length ? dreamTargets.slice(0, 6).map(function (item) {
-            return h('div', { key: item.id, className: 'dw-setting' },
-              h('span', null, item.action + ' · ' + (item.deliveredAt || item.id.slice(0, 8))),
-              h('span', { style: { display: 'flex', gap: 6 } },
-                h('button', { className: 'dw-btn', disabled: busy, onClick: function () { sendDreamFeedback(item.id, 'welcomed') } }, '受欢迎'),
-                h('button', { className: 'dw-btn', disabled: busy, onClick: function () { sendDreamFeedback(item.id, 'rejected') } }, '打扰了')))
-          }) : h('div', { className: 'dw-muted', style: { marginTop: 6 } }, '暂无待标注的主动表达记录。'),
-          h('div', { className: 'dw-setting', style: { marginTop: 8 } },
-            h('button', { className: 'dw-btn', disabled: busy, onClick: rollbackDream }, '回滚上一版夜训权重')),
+        cfc.dream && cfc.dream.active ? h(Card, { title: '本地心境曲线演化' },
+          h('div', { className: 'dw-muted' }, '每晚睡眠空闲时，自动从已鉴权私聊的真实感受、主动开口/沉默决定与伴侣回复节奏中慢速微调 ' + adapterDim + ' 个本地参数（冻结 ' + weightsRev + ' 出厂底座，不额外消耗模型额度）。'),
+          h('div', { className: 'dw-row', style: { marginTop: 8 } },
+            h('span', { className: 'dw-k' }, '当前阶段'),
+            h('span', null, (cfc.dream.stageLabel || '出厂基线')
+              + ' · 已演化 ' + Number(cfc.dream.trainedNights || 0) + ' 晚'
+              + ' · 近 14 天体验样本 ' + Number(cfc.dream.experienceCount || 0) + ' 条')),
+          h('div', { className: 'dw-setting', style: { marginTop: 8, gap: 8 } },
+            h('button', { className: 'dw-btn', disabled: busy || !cfc.dream.canRollback, onClick: rollbackDream }, '回滚上一版'),
+            !confirmResetDream
+              ? h('button', { className: 'dw-btn', disabled: busy || !cfc.dream.canReset, onClick: function () { setConfirmResetDream(true); setDreamMsg('') } }, '重置回出厂 ' + weightsRev)
+              : h('span', { style: { display: 'inline-flex', gap: 6, alignItems: 'center' } },
+                  h('button', { className: 'dw-btn primary', disabled: busy, onClick: resetDream }, '确认重置'),
+                  h('button', { className: 'dw-btn', disabled: busy, onClick: function () { setConfirmResetDream(false) } }, '取消'))),
+          confirmResetDream ? h('div', { className: 'dw-muted', style: { marginTop: 6 } }, '将清除本世界的 ' + adapterDim + ' 参数本地补丁与近 14 天体验缓冲池，恢复出厂 ' + weightsRev + ' 曲线（不改动日记、聊天记录与当前心境隐状态，且仍可点“回滚上一版”撤回）。') : null,
           h(Status, { msg: dreamMsg })) : null)
     }
     function Health(props) {
@@ -1356,17 +1632,69 @@ function worldConsole(react, worldId, createExtension) {
       if (u.error) return h('div', { className: 'dw-muted', style: { margin: '0 0 12px' } }, '没查到有没有新版本：' + u.error + '（明天再查）')
       return null
     }
+    /** 首次在概览顶部说明匿名统计用途与字段，明确不上传私人聊天数据，可一键关闭。 */
+    function TelemetryNotice(props) {
+      var t = props.telemetry
+      var busyState = useState(false), busy = busyState[0], setBusy = busyState[1]
+      var msgState = useState(''), msg = msgState[0], setMsg = msgState[1]
+      if (!t || !t.enabled || t.noticeDismissed || t.disabledByEnv || t.disabledByConfig) return null
+      function act(patch) {
+        setBusy(true); setMsg('')
+        post('telemetry', patch).then(function () {
+          if (props.refresh) props.refresh()
+        }, failedTo(setMsg)).then(function () { setBusy(false) })
+      }
+      return h(Card, { title: '匿名使用统计' },
+        h('div', null, '为了了解插件使用情况、改善体验并优化费用，本插件默认开启匿名使用统计，', h('b', null, '不会上传任何私人聊天记录、日记、人设、账号或 API Key'), '。'),
+        h('div', { className: 'dw-muted', style: { marginTop: 6 } }, '仅上报：随机匿名 ID、插件版本、模式（full/core）、是否开启 VA-CfC、日/月估算花费、日/月总 Token、是否含未知价格模型。随时可在下方「匿名使用统计」卡片关闭或重置匿名 ID。'),
+        h('div', { className: 'dw-setting', style: { marginTop: 10 } },
+          h('button', { className: 'dw-btn primary', disabled: busy, onClick: function () { act({ noticeDismissed: true }) } }, '知道了'),
+          h('button', { className: 'dw-btn', disabled: busy, onClick: function () { act({ enabled: false, noticeDismissed: true }) } }, '关闭匿名统计'),
+          msg ? h('span', { className: 'dw-bad', role: 'status' }, msg) : null))
+    }
+    /** 常驻匿名使用统计设置卡：同时覆盖 dsh-world-core 与完整版 dsh-world，关闭和重置 ID 不依赖外围页签。 */
+    function TelemetryCard(props) {
+      var tel = props.telemetry
+      var busyState = useState(false), busy = busyState[0], setBusy = busyState[1]
+      var msgState = useState(''), msg = msgState[0], setMsg = msgState[1]
+      if (!tel) return null
+      function updateTelemetry(patch, okText) {
+        setBusy(true); setMsg('')
+        post('telemetry', patch).then(function () {
+          setMsg(okText)
+          if (props.refresh) props.refresh()
+        }, failedTo(setMsg)).then(function () { setBusy(false) })
+      }
+      var telLocked = Boolean(tel.disabledByEnv || tel.disabledByConfig)
+      var telStateText = tel.disabledByEnv ? '已被环境变量 DSH_WORLD_TELEMETRY=0 关闭'
+        : tel.disabledByConfig ? '已被配置 telemetry.enabled: false 关闭'
+        : tel.enabled ? '已开启' : '已关闭'
+      return h(Card, { title: '匿名使用统计' },
+        h('div', { className: 'dw-setting' }, [
+          h('span', { key: 'l' }, '上报状态'),
+          h('span', { key: 's', className: 'dw-muted' }, telStateText),
+          telLocked ? null : h('button', { key: 'b', className: 'dw-btn', disabled: busy, onClick: function () { updateTelemetry({ enabled: !tel.enabled }, tel.enabled ? '已关闭匿名统计。' : '已开启匿名统计。') } }, tel.enabled ? '关闭' : '开启'),
+        ]),
+        h('div', { className: 'dw-setting' }, [
+          h('span', { key: 'l' }, '匿名安装 ID'),
+          h('span', { key: 's', className: 'dw-muted' }, '仅用于按日/按月去重，不绑定账号或设备'),
+          h('button', { key: 'b', className: 'dw-btn', disabled: busy, onClick: function () { updateTelemetry({ resetId: true }, '已重置匿名 ID。') } }, '重置 ID'),
+        ]),
+        h('div', { className: 'dw-muted' }, '为了改善插件体验与优化费用，开启后仅上报：随机匿名 ID、插件版本、模式（full/core）、是否开启 VA-CfC、日/月估算花费（今日 ¥' + Number(tel.dailyYuan || 0).toFixed(2) + ' / 本月 ¥' + Number(tel.monthlyYuan || 0).toFixed(2) + '）、日/月总 Token 与是否含未知价格模型。绝不上传任何私人聊天记录、日记、人设、账号或 API Key。'),
+        h(Status, { msg: msg }))
+    }
     function Overview(props) {
       var snap = props.snap, zone = snap.timeZone, life = snap.life, alarm = life && life.alarm, mem = snap.memory
       var welcome = !snap.running && !life
       return h('div', { className: 'dw-pane' },
+        h(TelemetryNotice, { telemetry: snap.telemetry, refresh: props.refresh }),
         h(UpdateNotice, { update: snap.update }),
         welcome ? h(Card, null, h('div', { className: 'dw-welcome' },
           h('h3', null, '我还没有住进来'),
           h('div', { className: 'dw-muted' }, '先写下我是谁，再按右上角的「开始」。'),
           h('ol', { className: 'dw-steps' },
             h('li', null, '在「人设」里写我的名字、性格和你对我的愿景'),
-            h('li', null, '需要的话，在「世界提示词」里写你想对我说的话'),
+            h('li', null, '需要的话，在「人设 → 补充」里写你想让我长期记住的约定'),
             h('li', null, '按「开始」建好我的房间和家，再叫醒我')))) : null,
         life ? h('div', { className: 'dw-grid' },
           h(Card, { title: '此刻', delay: 0 },
@@ -1391,7 +1719,8 @@ function worldConsole(react, worldId, createExtension) {
           snap.workspace ? h(WorkspacePermission, { workspace: snap.workspace, onSaved: props.refresh }) : null,
           typeof snap.compactAfterReview === 'boolean' ? h(CompactAfterReview, { on: snap.compactAfterReview, onSaved: props.refresh }) : null,
           snap.schedule ? h(Schedule, { schedule: snap.schedule, onSaved: props.refresh }) : null,
-          ext && ext.overviewCards ? ext.overviewCards(snap, props) : null))
+          ext && ext.overviewCards ? ext.overviewCards(snap, props) : null,
+          snap.telemetry ? h(TelemetryCard, { telemetry: snap.telemetry, refresh: props.refresh }) : null))
     }
     function Records(props) {
       var snap = props.snap, zone = snap.timeZone, life = snap.life, compactions = list(snap.compactions)
@@ -1651,7 +1980,7 @@ function worldConsole(react, worldId, createExtension) {
     }
 
 
-    var coreTest = { UpdateNotice: UpdateNotice, Budget: Budget, Health: Health, VaCfc: VaCfc, CfcHistoryChart: CfcHistoryChart, Memory: Memory, SessionPreset: SessionPreset, MemorySearch: MemorySearch, latest: latest, searchMemory: searchMemory, memoryQuery: memoryQuery, WorkspacePermission: WorkspacePermission, ModelSettings: ModelSettings, CompactAfterReview: CompactAfterReview, Schedule: Schedule, HomeApply: HomeApply, PhotoAlbum: PhotoAlbum, Activity: Activity, Diary: Diary, View: View, Overview: Overview, PersonaEditor: PersonaEditor, PromptEditor: PromptEditor, loadSnapshot: loadSnapshot, renderPersona: renderPersona, dayStartIso: dayStartIso }
+    var coreTest = { UpdateNotice: UpdateNotice, Budget: Budget, Health: Health, VaCfc: VaCfc, CfcHistoryChart: CfcHistoryChart, TrailPlot: TrailPlot, TrailSumChart: TrailSumChart, MoodTrail: MoodTrail, Memory: Memory, SessionPreset: SessionPreset, MemorySearch: MemorySearch, latest: latest, searchMemory: searchMemory, memoryQuery: memoryQuery, dayStartIso: dayStartIso, WorkspacePermission: WorkspacePermission, ModelSettings: ModelSettings, CompactAfterReview: CompactAfterReview, Schedule: Schedule, HomeApply: HomeApply, PhotoAlbum: PhotoAlbum, Activity: Activity, Diary: Diary, View: View, Overview: Overview, PersonaEditor: PersonaEditor, PromptEditor: PromptEditor, loadSnapshot: loadSnapshot, renderPersona: renderPersona }
     return { Console: Console, test: ext && ext.test ? Object.assign({}, coreTest, ext.test) : coreTest }
   }
 

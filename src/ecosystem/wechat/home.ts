@@ -3,6 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm';
 import { errorText } from 'dsh-world-core/internal/faults';
 import { identityPrefix, speakerIdentity, type SpeakerIdentity } from 'dsh-world-core/internal/channelIdentity';
+import { WORLD_CHANNEL_REGISTRY } from '../../channels.ts';
 import type { LifeTimers } from 'dsh-world-core/internal/life/alarmTimer';
 import { channelContext, channelMedia, channelReference, CONTEXT_IDENTITY_NOTE, contextJson, inMessageTime, lateNote, QUOTED_NOTE, quotedText, type ChannelContextMessage, type ChannelReference } from '../shared/context.ts';
 import { createChannelQueue } from '../shared/turn.ts';
@@ -40,9 +41,9 @@ export function createWechatHome(deps: { ctx: Context; openTools?: boolean | ((a
       handedOver.catch(() => {});
       // Checked again after every wait: the session may leave her world meanwhile.
       const agent = admit(deps.inWorld, await Promise.race([deps.home(identity), handedOver]));
-      // Her home takes words at her next step, the way the partner's words in DSH reach her while she is busy; any other
-      // session, and a picture with no words (context, not someone speaking), waits for the turn under way to end.
-      const midTurn = Boolean(text || reference) && deps.midTurn?.(agent) === true;
+      // Her home takes WeChat messages (including image/sticker-only ones) at her next step, the way the partner's
+      // words in DSH reach her while she is busy; any other session waits for the turn under way to end.
+      const midTurn = deps.midTurn?.(agent) === true;
       if (!midTurn) await Promise.race([agent.whenIdle(), handedOver]);
       admit(deps.inWorld, agent);
       if ((reference?.image || [...context, ...media].some(message => message.image || message.reference?.image)) && !deps.images) throw new Error('Image admission is unavailable');
@@ -54,7 +55,7 @@ export function createWechatHome(deps: { ctx: Context; openTools?: boolean | ((a
       const content = quotedText(text, visibleReference);
       const recall = { kind: 'dsh-world-channel-context', form: 'recall', ...deps.worldId ? { worldId: deps.worldId } : {} } as const;
       const source = content ? { kind: 'user' as const, identity, ...(sentAt ? { sentAt } : {}) } : recall;
-      const words = createUserMessage({ source, content: [{ type: 'text', text: identityPrefix(identity) + (content || '【收到微信图片】') }] });
+      const words = createUserMessage({ source, content: [{ type: 'text', text: identityPrefix(identity, WORLD_CHANNEL_REGISTRY) + (content || '【收到微信图片】') }] });
       // The catalog may hide the sending tool until the model asks to use WeChat; omit once already open in this session.
       const late = lateNote(sentAt);
       const needsOpenTool = typeof deps.openTools === 'function' ? deps.openTools(agent) : Boolean(deps.openTools);

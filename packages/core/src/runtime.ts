@@ -1,5 +1,5 @@
-import { streamCfcPrivateOutput } from './cfc/privateOutput.ts';
 import { assistantInterrupted } from './assistantStream.ts';
+import { replyText } from './channelDelivery.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment';
@@ -14,7 +14,7 @@ import { conversationMessageRef, conversationTurnId, isOrdinarySession, type Con
 import { compactsWhole, llmError } from './compaction.ts';
 import { compactionFor } from './console/homeApply.ts';
 import { errorText, Faults } from './faults.ts';
-import { createHistory, DELTA_MAX_TURNS, excludePresentMessages, GROUP_PRIVACY, renderHistory, renderHistoryDelta } from './history.ts';
+import { createHistory, DELTA_MAX_TURNS, excludePresentRecords, GROUP_PRIVACY, renderHistoryDelta, renderRecentMessages } from './history.ts';
 import { createHistorySync } from './historySync.ts';
 import { createWorldToolRegistry, memoryTools, noteTools } from './memoryTools.ts';
 import { autoRecall, recallQuery, recallTriggerTool, RECALL_SOURCE } from './memoryRecall.ts';
@@ -38,6 +38,19 @@ function scopeChanged(): StreamChunk {
   } } };
 }
 
+const LOCAL_BYTE_GATE_ERROR = /bili_gate_|billion-context refused this request locally|local byte limit|request body.*exceed|http 422/i;
+function formatOversizeError(message: string, requestMessages: readonly { source?: UserMessage['source']; content?: readonly { type: string; text?: string }[] }[]): string {
+  const bytes = requestMessages.reduce((total, item) => {
+    if (item.source?.kind !== memorySource || !item.content) return total;
+    return total + item.content.reduce((sum, block) => sum + (block.type === 'text' && typeof block.text === 'string' ? Buffer.byteLength(block.text, 'utf8') : 0), 0);
+  }, 0);
+  const kb = (bytes / 1024).toFixed(1);
+  if (LOCAL_BYTE_GATE_ERROR.test(message)) {
+    return `dsh-world: 请求被本地网关/字节上限拒绝，未发给模型（本次注入记忆块约 ${kb} KB）。${message}`;
+  }
+  return `dsh-world: 模型总容量不足，完整近期记忆未被裁剪（本次注入记忆块约 ${kb} KB）。${message}`;
+}
+
 const memorySource = 'dsh-world-history';
 const historyDeltaSource = 'dsh-world-history-delta';
 /** Her mood snapshots, gone since 0.8.4; sessions from before keep theirs until they compact, and they stay world context. */
@@ -51,6 +64,7 @@ const turnPromptSource = 'dsh-world-turn-prompt';
 const lookBackSource = 'dsh-world-look-back';
 /** Her alarm as it is at this turn's first step: the facts that keep what she says about her time and what is scheduled together. */
 const alarmStateSource = 'dsh-world-alarm-state';
+const ALARM_STOPPED = '【我的闹钟】\n生活线已停止，上面的闹钟状态已撤回。';
 const isRecall = (source: UserMessage['source'] | undefined, worldId?: string) => (source?.kind === memorySource || source?.kind === historyDeltaSource) && (worldId === undefined || source.worldId === undefined || source.worldId === worldId);
 type RequestPosition = { turn: number; step: number };
 const promptRecord = 'plugin:dsh-world/system-prompt';
@@ -71,9 +85,9 @@ function worldPromptDigest(message: SystemMessage): string | undefined {
   const block = message.content[section?.contentIndex ?? 0];
   return block?.type === 'text' ? digestPrompt(block.text) : undefined;
 }
-type ChannelSource = Extract<UserMessage['source'], { kind: 'dsh-world-channel-context' | 'dsh-world-wechat-outgoing' | 'dsh-world-wechat-delivery' }>;
+type ChannelSource = Extract<UserMessage['source'], { kind: 'dsh-world-channel-context' | 'dsh-world-channel-outgoing' | 'dsh-world-wechat-outgoing' | 'dsh-world-wechat-delivery' }>;
 const isChannelSource = (source: UserMessage['source'] | undefined): source is ChannelSource =>
-  source?.kind === 'dsh-world-channel-context' || source?.kind === 'dsh-world-wechat-outgoing' || source?.kind === 'dsh-world-wechat-delivery';
+  source?.kind === 'dsh-world-channel-context' || source?.kind === 'dsh-world-channel-outgoing' || source?.kind === 'dsh-world-wechat-outgoing' || source?.kind === 'dsh-world-wechat-delivery';
 
 function recallNodes(session: Session, match: (source: UserMessage['source']) => boolean): SessionSeq[] {
   return session.surface.nodes.filter(seq => {
@@ -249,7 +263,7 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
   let undecided = false;
   /** Archiving never fails on unknown membership: the session waits, and what it said is read in order later. */
   const archived = (sessionId: string) => { try { return archivedByScope(sessionId); } catch { undecided = true; return false; } };
-  const archive = createSourceArchive(ctx, config, store, archived);
+  const archive = createSourceArchive(ctx, config, store, archived, world?.channels);
   const history = createHistory(store);
   const names = () => world?.names?.() ?? world?.prompt.names ?? worldNames(config);
   const included = (session: Session) => inWorld(session, config, world?.inWorkspace);
@@ -259,10 +273,11 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
   const scopeToken = Symbol();
   const prompts = world && createPromptSections(config, world, scopeToken, { logger: ctx.logger });
   const memory = new WeakMap<Session, MemoryState>();
-  const cfcInput = new WeakMap<Session, { userText?: string; triggerId?: string }>();
   const cfcTurn = new WeakMap<Session, {
     inputMessages: ConversationMessageRef[]; replyMessage?: ConversationMessageRef;
-    kind: 'chat' | 'alarm'; triggerText: string; replyText?: string; recentTurns?: RecentPrivateTurn[]; previewed?: boolean;
+    channel: 'partner' | 'proactive' | 'alarm' | 'group'; triggerText: string; replyText?: string;
+    recentTurns?: RecentPrivateTurn[]; preview?: string;
+    triggerId?: string; spokeOut?: boolean; spokeOutText?: string; spokeToPartner?: boolean;
   }>();
   const pendingMoodConsume = new WeakMap<Session, { id: MessageId; consume: () => void }>();
   const service = world?.memory;
@@ -398,18 +413,21 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
     return event.data.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('');
   }
   /**
-   * Her alarm at a turn's first step. Only the newest snapshot is live: an older one is retired when a new one arrives,
-   * with the same empty-node retirement the memory block uses, and an unchanged one is left where it is, so a turn costs
-   * nothing until the alarm actually moves. Nothing is said while the life line is not running, and a snapshot left from
-   * a stopped life line is retired rather than shown again.
+   * Her alarm at a turn's first step. Updates append at the tail instead of replacing earlier nodes mid-history, so the
+   * provider KV prefix cache stays intact (#196); an unchanged state writes nothing, and a stopped life line appends a
+   * single withdrawal notice.
    */
-  function alarmSnapshot(session: Session, state: MemoryState, head: UserMessage[]): void {
+  function alarmSnapshot(session: Session, head: UserMessage[]): void {
     const text = world?.alarmState?.();
     const shown = recallNodes(session, source => source?.kind === alarmStateSource);
+    const previous = shown.length ? noticeWords(session, shown.at(-1)!) : undefined;
     // Still the truth she already has: say nothing, write nothing.
-    if (text !== undefined && shown.length && noticeWords(session, shown.at(-1)!) === text) return;
-    if (shown.length) state.retiring = [...new Set([...state.retiring, ...shown])];
-    if (text !== undefined) head.push(turnNotice(alarmStateSource, text));
+    if (text !== undefined && previous === text) return;
+    if (text === undefined) {
+      if (shown.length && previous !== ALARM_STOPPED) head.push(turnNotice(alarmStateSource, ALARM_STOPPED));
+      return;
+    }
+    head.push(turnNotice(alarmStateSource, text));
   }
   function recentPartnerTurns(session: Session, currentTurnNum: number): RecentPrivateTurn[] {
     if (!world) return [];
@@ -456,10 +474,13 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
     if (step !== 1 && privateChat && !alarmWake) return false;
     pendingMoodConsume.delete(session);
     const old = recallNodes(session, source => source.kind === cfcMoodSource);
-    if (old.length) state.retiring = [...new Set([...state.retiring, ...old])];
+    // Keep prior mood nodes in place on private/alarm turns so the prefix cache holds (#196);
+    // still retire them when crossing into a group or unverified speaker so private context never leaks.
+    const retired = old.length > 0 && !privateChat;
+    if (retired) state.retiring = [...new Set([...state.retiring, ...old])];
     const kind = step === 1 && inputs.length && privateChat ? 'chat'
       : alarmWake && world && !inGroup(session) ? 'alarm' : undefined;
-    if (!kind) return old.length > 0;
+    if (!kind) return retired;
     const notice = world?.cfc?.moodNotice?.(kind);
     if (notice?.text) {
       const message = createUserMessage({ content: [{ type: 'text', text: notice.text }], source: {
@@ -468,7 +489,7 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
       (kind === 'chat' ? head : tail).push(message);
       if (notice.consume) pendingMoodConsume.set(session, { id: message.id, consume: notice.consume });
     }
-    return old.length > 0;
+    return retired;
   }
   /** The turn is already open when the first pre-step runs. Do not find words from that same turn. */
   function currentTurnId(session: Session): string | undefined {
@@ -533,12 +554,12 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
     const syncedSeq = store.lastSequence(), syncedAt = now();
     // The reads are independent, and the first step waits for all of them.
     const setting = memoryBlock();
-    const [allTurns, catalogs, notes] = await Promise.all([history.loadRecentTurns(blockTurnLimit(setting), archivedByScope), memoryCatalogs(), noteLines()]);
+    const [allMessages, catalogs, notes] = await Promise.all([history.loadRecentMessages(blockTurnLimit(setting), archivedByScope), memoryCatalogs(), noteLines()]);
     const shares = blockShares(setting, notes.length);
-    const shown = shares.notes ? notes.slice(-shares.notes) : [], turns = allTurns.slice(0, shares.turns);
+    const shown = shares.notes ? notes.slice(-shares.notes) : [], recent = allMessages.slice(0, shares.turns);
     const present = new Set(session.deriveMessages().map(message => message.id));
-    const visibleTurns = excludePresentMessages(turns, present);
-    const rendered = renderHistory(visibleTurns, config.timeZone, names(), { homeOnly: config.archiveScope === 'home', partnerAccounts: world?.partnerAccounts?.(), lookBack: Boolean(service) });
+    const visibleMessages = excludePresentRecords(recent, present);
+    const rendered = renderRecentMessages(visibleMessages, config.timeZone, names(), { homeOnly: config.archiveScope === 'home', partnerAccounts: world?.partnerAccounts?.(), lookBack: Boolean(service), ...(world?.channels ? { channels: world.channels } : {}) });
     const sections = [
       ['chat', rendered],
       ['catalog', catalogs.join('\n\n')],
@@ -551,7 +572,7 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
       content: [{ type: 'text', text: text + privacy }],
       source: { kind: memorySource, form: 'recall', worldId: config.worldId, scope: blockScope, syncedSeq, syncedAt, batch: { id, size, part } },
     }));
-    const messageIds = visibleTurns.flatMap(turn => turn.messages.map(message => message.sourceMessageId));
+    const messageIds = visibleMessages.map(message => message.sourceMessageId);
     return { blocks, syncedSeq, syncedAt, messageIds };
   }
   async function historyDelta(session: Session): Promise<{ message?: UserMessage; commit(): void }> {
@@ -564,6 +585,7 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
       homeOnly: config.archiveScope === 'home',
       partnerAccounts: world?.partnerAccounts?.(),
       lookBack: Boolean(service),
+      ...(world?.channels ? { channels: world.channels } : {}),
       maxTurns: Math.min(DELTA_MAX_TURNS, limit),
     });
     if (!rendered) return { commit: prepared.commit };
@@ -614,7 +636,6 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
         return result;
       }));
       disposers.push(ctx.on('session/event', (session, event) => {
-        world?.cfc?.roomEvent?.(session.id, event);
         if (event.type === 'user/message') {
           const pending = pendingMoodConsume.get(session);
           if (pending?.id === event.data.id) {
@@ -622,15 +643,43 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
             pending.consume();
           }
           const tracked = cfcTurn.get(session);
+          if (tracked && (event.data.source.kind === 'dsh-world-channel-outgoing' || event.data.source.kind === 'dsh-world-wechat-outgoing')) {
+            tracked.spokeOut = true;
+            const outIdentity = 'identity' in event.data.source ? event.data.source.identity : undefined;
+            const accounts = world?.partnerAccounts?.();
+            const isPartnerOut = tracked.channel !== 'group'
+              && !!outIdentity && outIdentity.conversationType === 'private'
+              && accounts?.has(`${outIdentity.channel}:${outIdentity.conversationId}`) === true;
+            if (isPartnerOut) tracked.spokeToPartner = true;
+            const outMessages = 'messages' in event.data.source && Array.isArray(event.data.source.messages)
+              ? replyText(event.data.source.messages).trim()
+              : '';
+            const outText = outMessages || event.data.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n').trim();
+            if (outText) tracked.spokeOutText = [tracked.spokeOutText, outText].filter(Boolean).join('\n');
+          }
           if (tracked && event.data.source.kind === 'user') {
-            if (!world || !world.isHome(session.id) || inGroup(session) || !cfcPartnerInput(session.id, event.data.source, world)) {
+            if (tracked.triggerId) {
+              if (tracked.spokeOut || tracked.replyText) world?.cfc?.settleTrigger?.(tracked.triggerId, 'sent');
+              else world?.cfc?.cancelTrigger?.(tracked.triggerId);
+            }
+            if (!world) {
               cfcTurn.delete(session);
-            } else {
+            } else if (world.isHome(session.id) && !inGroup(session) && cfcPartnerInput(session.id, event.data.source, world)) {
               // Collect admitted messages once, including steering between tool steps.
               const text = event.data.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n').trim();
-              const previous = tracked.kind === 'chat' ? tracked.triggerText : '';
+              const previous = tracked.channel === 'partner' ? tracked.triggerText : '';
+              const { triggerId: _drop, spokeOut: _spoke, spokeOutText: _spokeText, spokeToPartner: _stp, ...rest } = tracked;
               cfcTurn.set(session, {
-                ...tracked, kind: 'chat', replyText: undefined, replyMessage: undefined,
+                ...rest, channel: 'partner', replyText: undefined, replyMessage: undefined,
+                triggerText: [previous, text].filter(Boolean).join('\n'),
+                inputMessages: [...tracked.inputMessages, conversationMessageRef(config.worldId, session.id, event)],
+              });
+            } else {
+              const text = event.data.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n').trim();
+              const previous = tracked.channel === 'group' ? tracked.triggerText : '';
+              const { triggerId: _drop, spokeOut: _spoke, spokeOutText: _spokeText, spokeToPartner: _stp, ...rest } = tracked;
+              cfcTurn.set(session, {
+                ...rest, channel: 'group', replyText: undefined, replyMessage: undefined,
                 triggerText: [previous, text].filter(Boolean).join('\n'),
                 inputMessages: [...tracked.inputMessages, conversationMessageRef(config.worldId, session.id, event)],
               });
@@ -648,22 +697,39 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
           }
         }
         if (event.type === 'turn/end') {
-          const trigger = cfcInput.get(session)?.triggerId;
           const tracked = cfcTurn.get(session);
-          if (trigger) world?.cfc?.cancelTrigger?.(trigger);
-          cfcInput.delete(session);
           cfcTurn.delete(session);
           pendingMoodConsume.delete(session);
-          if (!trigger && tracked?.replyText && event.data.reason.kind === 'completed' && !stopped && included(session)) {
+          const completed = event.data.reason.kind === 'completed' && !stopped && included(session);
+          const observedText = tracked?.spokeOutText && tracked.replyText
+            ? `${tracked.spokeOutText}\n${tracked.replyText}`
+            : (tracked?.spokeOutText || tracked?.replyText);
+          if (!tracked) {
+            // Untracked turn.
+          } else if (!completed || !observedText) {
+            if (tracked.triggerId) {
+              world?.cfc?.settleTrigger?.(tracked.triggerId, !completed ? 'cancelled' : 'silent');
+            }
+          } else {
             const routed = session.requestHeader()?.config;
-            const recentTurns = tracked.recentTurns ?? [];
-            world?.cfc?.observeOutput?.({
+            const toPartner = tracked.channel === 'partner' || tracked.channel === 'proactive' || Boolean(tracked.spokeToPartner);
+            const recentTurns = toPartner
+              ? (tracked.recentTurns ?? recentPartnerTurns(session, event.data.turn))
+              : [];
+            const started = world?.cfc?.observeOutput?.({
               sourceSessionId: session.id, turnId: conversationTurnId(session.id, event.data.turn),
               inputMessages: tracked.inputMessages, replyMessage: tracked.replyMessage,
-              kind: tracked.kind, triggerText: tracked.triggerText, replyText: tracked.replyText,
+              kind: tracked.channel === 'partner' ? 'chat' : tracked.channel,
+              channel: tracked.channel,
+              ...(tracked.triggerId ? { triggerId: tracked.triggerId } : {}),
+              ...(toPartner ? { toPartner: true } : {}),
+              triggerText: tracked.triggerText, replyText: observedText,
               ...(recentTurns.length ? { recentTurns } : {}),
               ...(routed?.provider && routed.model ? { provider: routed.provider, model: routed.model } : {}),
             });
+            if (tracked.triggerId && started === undefined) {
+              world?.cfc?.settleTrigger?.(tracked.triggerId, 'sent');
+            }
           }
         }
         if (event.type === 'agent-preset/selected') {
@@ -730,12 +796,7 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
         }
         let recall: UserMessage | undefined;
         if (step === 1 && world?.recallTriggers && service) {
-          // Old previews belong to the previous turn, not to the persistent memory block.
-          const previous = recallNodes(agent.session, source => source?.kind === RECALL_SOURCE);
-          if (previous.length) {
-            state.retiring = [...new Set([...state.retiring, ...previous])];
-            decision = { ...decision, startsRequestSeries: true };
-          }
+          // Leave prior recall previews in place so the prefix cache stays intact (#196).
           if (world.autoRecallEnabled?.() !== false) {
             const text = decision.messages.filter(message => message.source?.kind === 'user')
               .flatMap(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : [])).join('\n');
@@ -763,33 +824,48 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
         if (turnPrompt) head.push(turnNotice(turnPromptSource, `【每轮提示】\n${turnPrompt}`));
         if (news && step === 1) head.push(news);
         if (delta?.message && step === 1) head.push(delta.message);
-        if (step === 1) alarmSnapshot(agent.session, state, head);
+        if (step === 1) alarmSnapshot(agent.session, head);
         const users = decision.messages.filter(message => message.source.kind === 'user');
-        if (world && world.isHome(agent.id) && !inGroup(agent.session) && step === 1) {
-          cfcInput.delete(agent.session);
+        if (world && step === 1) {
           cfcTurn.delete(agent.session);
-          const triggers = decision.messages.flatMap(message => message.source.kind === cfcTriggerSource &&
-            message.source.worldId === config.worldId && message.source.sessionId === agent.id ? [message.source.triggerId] : []);
+          const homePrivate = world.isHome(agent.id) && !inGroup(agent.session);
+          const triggers = homePrivate ? decision.messages.flatMap(message => message.source.kind === cfcTriggerSource &&
+            message.source.worldId === config.worldId && message.source.sessionId === agent.id ? [message.source.triggerId] : []) : [];
           const cfcLive = Boolean(world.cfcHost && (world.cfcHostActive?.() ?? true));
-          if ((users.length || !cfcLive) && triggers.length) {
-            for (const trigger of triggers) world.cfc?.cancelTrigger?.(trigger);
-            decision = { ...decision, messages: decision.messages.filter(message => message.source.kind !== cfcTriggerSource) };
+          if (homePrivate) {
+            if ((users.length || !cfcLive) && triggers.length) {
+              for (const trigger of triggers) world.cfc?.cancelTrigger?.(trigger);
+              decision = { ...decision, messages: decision.messages.filter(message => message.source.kind !== cfcTriggerSource) };
+            } else if (cfcLive && !users.length && triggers.length) {
+              // Run proactive wakes as normal tool-enabled turns; cancel any extras if multiple coalesced.
+              const [primary, ...extras] = triggers;
+              for (const extra of extras) world.cfc?.cancelTrigger?.(extra);
+              world.cfc?.startTrigger?.(primary!);
+              const triggerText = decision.messages
+                .filter(message => message.source.kind === cfcTriggerSource)
+                .flatMap(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : []))
+                .join('\n').trim();
+              cfcTurn.set(agent.session, { channel: 'proactive', triggerText, inputMessages: [], triggerId: primary });
+            } else if (cfcLive && users.length >= 1 && !triggers.length && users.every(message => cfcPartnerInput(agent.id, message.source, world))) {
+              cfcTurn.set(agent.session, { channel: 'partner', triggerText: '', inputMessages: [] });
+            } else if (cfcLive && !users.length && !triggers.length && decision.messages.some(message => message.source.kind === 'dsh-world-life')) {
+              const alarmText = decision.messages
+                .filter(message => message.source.kind === 'dsh-world-life')
+                .flatMap(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : []))
+                .join('\n').trim();
+              cfcTurn.set(agent.session, { channel: 'alarm', triggerText: alarmText, inputMessages: [] });
+            } else if (cfcLive && users.length >= 1 && !triggers.length) {
+              cfcTurn.set(agent.session, { channel: 'group', triggerText: '', inputMessages: [] });
+            }
+          } else if (cfcLive && users.length >= 1) {
+            cfcTurn.set(agent.session, { channel: 'group', triggerText: '', inputMessages: [] });
           }
-          if (cfcLive && !users.length && triggers.length === 1) cfcInput.set(agent.session, { triggerId: triggers[0] });
-          else if (!cfcLive && !users.length && triggers.length >= 1) cfcInput.set(agent.session, { triggerId: triggers[0] });
-          else if (cfcLive && users.length >= 1 && !triggers.length && users.every(message => cfcPartnerInput(agent.id, message.source, world))) {
-            cfcTurn.set(agent.session, { kind: 'chat', triggerText: '', inputMessages: [] });
-          } else if (cfcLive && !users.length && !triggers.length && decision.messages.some(message => message.source.kind === 'dsh-world-life')) {
-            const alarmText = decision.messages
-              .filter(message => message.source.kind === 'dsh-world-life')
-              .flatMap(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : []))
-              .join('\n').trim();
-            cfcTurn.set(agent.session, { kind: 'alarm', triggerText: alarmText, inputMessages: [] });
-          }
-          const previous = recallNodes(agent.session, source => source.kind === cfcTriggerSource);
-          if (previous.length) {
-            state.retiring = [...new Set([...state.retiring, ...previous])];
-            decision = { ...decision, startsRequestSeries: true };
+          // Leave prior proactive triggers in place so the prefix cache holds (#196); compaction strips them.
+        } else if (world && step > 1) {
+          const tracked = cfcTurn.get(agent.session);
+          if (tracked && decision.messages.some(m => m.source.kind === 'dsh-world-channel-outgoing' || m.source.kind === 'dsh-world-wechat-outgoing')) {
+            // Mark external delivery before DSH emits a co-admitted steering user/message in the same step.
+            tracked.spokeOut = true;
           }
         }
         const tail: UserMessage[] = [...(news && step > 1 ? [news] : []), ...(gone ? [gone] : [])];
@@ -834,15 +910,17 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
           return;
         }
         const state = agent && memory.get(agent.session);
-        const input = agent && cfcInput.get(agent.session);
         const host = world && (world.cfcHostActive?.() ?? true) ? world.cfcHost : undefined;
         const tracked = agent && cfcTurn.get(agent.session);
         let preview: string | undefined;
-        if (agent && owned && host && !input && state?.position.step === 1 && tracked?.kind === 'chat'
-          && !tracked.previewed && world?.isHome(agent.id) && !inGroup(agent.session)) {
-          tracked.previewed = true;
-          tracked.recentTurns = recentPartnerTurns(agent.session, state.position.turn);
-          if (host.withContext && host.supports(request.provider, request.model)) {
+        if (agent && owned && host && state?.position.step === 1 && tracked?.channel === 'partner'
+          && world?.isHome(agent.id) && !inGroup(agent.session)
+          && host.withContext && host.supports(request.provider, request.model)) {
+          if (tracked.preview) {
+            // Reuse this step's preview across recoverable DSH retries without re-running previewInput (#195).
+            if (!request.signal?.aborted) preview = tracked.preview;
+          } else {
+            tracked.recentTurns ??= recentPartnerTurns(agent.session, state.position.turn);
             const text = await world.cfc?.previewInput?.({
               sourceSessionId: agent.id, turnId: conversationTurnId(agent.id, state.position.turn),
               inputMessages: tracked.inputMessages,
@@ -856,23 +934,16 @@ export function createWorldRuntime(ctx: Context, config: WorldConfig, store: Arc
               return;
             }
             if (text && !request.signal?.aborted && tracked === cfcTurn.get(agent.session)
-              && (world.cfcHostActive?.() ?? true) && host.supports(request.provider, request.model)) preview = text;
+              && (world.cfcHostActive?.() ?? true) && host.supports(request.provider, request.model)) {
+              tracked.preview = text;
+              preview = text;
+            }
           }
         }
-        const fallback = input?.triggerId ? async function* () {
-          yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'CfC 主动回合已撤回。' } } } satisfies StreamChunk;
-        } : next;
-        const stream = agent && input && owned && world && host && state?.position.step === 1
-          ? streamCfcPrivateOutput(request, fallback, host,
-            () => world.cfc?.reserveRoom?.({ ...input, homeSessionId: agent.id, turn: state.position.turn,
-              current: () => !stopped && included(agent.session) && world.isHome(agent.id) && !inGroup(agent.session) }),
-            code => faults.set('cfc-private-output', `CfC 私有回应未通过（${code}），未公开原始输出。`),
-            undefined,
-            { role: world.cfc?.roleContract?.(), reasoningPreset: world.cfc?.proactiveReasoningPreset?.() })
-          : preview && host?.withContext ? host.withContext(request, preview) : fallback();
+        const stream = preview && host?.withContext ? host.withContext(request, preview) : next();
         for await (const chunk of stream) {
           if (owned && chunk.type === 'finish' && chunk.reason.kind === 'error' && chunk.reason.failure.code === 'CONTEXT_WINDOW_EXCEEDED') yield {
-            ...chunk, reason: { ...chunk.reason, failure: { ...chunk.reason.failure, message: `dsh-world: 模型总容量不足，完整近期记忆未被裁剪。${chunk.reason.failure.message}` } },
+            ...chunk, reason: { ...chunk.reason, failure: { ...chunk.reason.failure, message: formatOversizeError(chunk.reason.failure.message, request.messages) } },
           } satisfies StreamChunk;
           else yield chunk;
         }

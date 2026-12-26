@@ -15,7 +15,8 @@ interface VoiceSample extends VoiceSource {
   ts: string;
   recordedAt: string;
   triggeredAt?: string;
-  kind: Turn['kind'] | 'preview' | 'alarm' | 'reflection';
+  reflectionCalls?: number;
+  kind: Turn['kind'] | 'preview' | 'alarm' | 'reflection' | 'group';
   stage: 'preview' | 'committed' | 'decision';
   innerVoice: string;
   provider?: string;
@@ -23,6 +24,7 @@ interface VoiceSample extends VoiceSource {
   pulse?: AffectPulse;
   degraded?: boolean;
   expectsReply?: boolean;
+  expectReply?: number;
   silent?: boolean;
   memoryRefs?: readonly string[];
   ref?: string | null;

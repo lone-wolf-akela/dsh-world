@@ -5,7 +5,8 @@ import { abortable } from './abortable.ts';
 import { conversationRecordId, extractConversationRecords, isOrdinarySession } from './archive.ts';
 import type { ArchiveStore } from './store.ts';
 import type { WorldConfig } from './types.ts';
-import { wechatDeliveryPatch } from './channelDelivery.ts';
+import { channelDeliveryPatch, deliveryOf } from './channelDelivery.ts';
+import type { ChannelRegistry } from './channelRegistry.ts';
 import { errorText, Faults } from './faults.ts';
 
 const pageSize = 128;
@@ -44,7 +45,7 @@ export const isNotFound = (error: unknown) => error instanceof Error && error.na
  * the archive left off; replays run one at a time, and a session already queued is not queued twice. Sessions
  * outside `archived` are left alone.
  */
-export function createSourceArchive(ctx: Context, config: WorldConfig, store: ArchiveStore, archived: (sessionId: string) => boolean = () => true) {
+export function createSourceArchive(ctx: Context, config: WorldConfig, store: ArchiveStore, archived: (sessionId: string) => boolean = () => true, channels?: ChannelRegistry) {
   const dirty = new Set<string>();
   const jobs = new Map<string, Promise<void>>();
   const failures = new Map<string, unknown>();
@@ -88,9 +89,9 @@ export function createSourceArchive(ctx: Context, config: WorldConfig, store: Ar
         const id = conversationRecordId(config.worldId, source.header.id, event.data.id);
         if (store.delivery(id)) event = { ...event, data: { ...event.data, source: { ...event.data.source, worldId: config.worldId } } };
       }
-      return extractConversationRecords(event, { ...config, header: source.header, inheritedEventCount: source.inheritedEventCount, turn, ...(turnFlags === 1 ? { reviewOnlyTurn: true } : {}) }).map(record => {
-        const delivery = record.wechatDelivery ? store.delivery(record.recordId) : undefined;
-        return delivery ? { ...record, ...wechatDeliveryPatch(record, delivery) } : record;
+      return extractConversationRecords(event, { ...config, header: source.header, inheritedEventCount: source.inheritedEventCount, turn, ...(turnFlags === 1 ? { reviewOnlyTurn: true } : {}), ...(channels ? { channels } : {}) }).map(record => {
+        const delivery = deliveryOf(record) ? store.delivery(record.recordId) : undefined;
+        return delivery ? { ...record, ...channelDeliveryPatch(record, delivery, channels) } : record;
       });
     });
     return { records, turn, turnFlags };

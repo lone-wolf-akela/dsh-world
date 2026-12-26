@@ -11,14 +11,36 @@ import { assertNoActiveCompaction, compactSurfaceRegion, selectWholeRange, type 
 import { formatTimeContext, isTimeContextSource } from './timeContext.ts';
 import { appendPluginRecord } from './hostContract.ts';
 
-const summaryInstruction = [
-  '现在暂停对话，改为执行上下文压缩：把上面这段会话中双方的交流整理成一段精炼的中文摘要，供你之后接着对话使用。',
-  '按时间顺序覆盖整段对话从头到尾，不要只写最后几天。保留用户的意图、情绪与关系进展、明确要求、重要事实、已作决定、未完成事项和最近进展；最后一条用户发言尽量按原意完整保留。以“以下是此前交流的摘要”开头的消息是更早的摘要，请与新内容合并为同一段。',
-  '按原文保留行动的状态。已经完成的事写为已完成，明确还没做的事才写为未完成。有后续更正时保留最新状态。',
-  '以【我的时间】（较早的是【你的时间】）开头的消息是你自己定的闹钟和留给自己的话，不是用户说的话；把它们当作你自己的安排来记，不要算作用户发言。',
-  '开头写着“这是我们最近的聊天记录”（较早的写着“最近的聊天记忆”或“最近的相处记忆”）的记忆资料、以【别处的近期记录】开头的跨会话同步记录和以【我记着的事】开头的笔记、系统提示里的自述和世界提示词、以【别处的动静】开头的未读计数、以“Time sampled”开头或含“我的时间没有限制”的时间块，以及以【每轮提示】、【我的闹钟】、“对话里的关键词不清楚的话”（旧版留下的提醒）或“笔记中没有的”开头的提醒，都不要写进摘要。以【我的心情值】开头的是已经不用的旧心情快照，也不要写进摘要。工具调用过程已从会话中删除，不要提及工具。',
-  '保留准确的姓名、日期、数字和标识，分清每件事是谁说的、谁做的。不要标题、列表或分段，不要开头语，不要补写原文没有的事实，不要调用任何工具，直接输出摘要正文。',
-].join('\n');
+function buildSummaryInstruction(selfName?: string): string {
+  const self = selfName?.trim();
+  const customSelf = self && self !== '我' ? self : undefined;
+  const perspectiveRule = customSelf
+    ? `保留准确的姓名、日期、数字和标识，分清每件事是谁说的、谁做的。以自称「${customSelf}」来写自己说过的话、做过的事、想法和感受，不要使用第一人称「我」「我们」，也不要用「她」「他」以旁观者口吻指代自己；对方用对方名字或「对方」，不要把交流写成替角色排台词的旁观记录。不要标题、列表或分段，不要开头语，不要补写原文没有的事实，不要调用任何工具，直接输出摘要正文。`
+    : '保留准确的姓名、日期、数字和标识，分清每件事是谁说的、谁做的。以第一人称「我」来写我自己说过的话、做过的事、想法和感受，不要用「她」「他」或我自己的名字以第三人称旁白指代自己；对方用对方名字或「对方」，不要把交流写成替角色排台词的旁观记录。不要标题、列表或分段，不要开头语，不要补写原文没有的事实，不要调用任何工具，直接输出摘要正文。';
+  return [
+    '现在暂停对话，改为执行上下文压缩：把上面这段会话中双方的交流整理成一段精炼的中文摘要，供你之后接着对话使用。',
+    '按时间顺序整理这次压缩范围内的对话，从头到尾覆盖，不要合并或续写此前的旧摘要。保留用户的意图、情绪与关系进展、明确要求、重要事实、已作决定、未完成事项和最近进展；最后一条用户发言尽量按原意完整保留。',
+    '按原文保留行动的状态。已经完成的事写为已完成，明确还没做的事才写为未完成。有后续更正时保留最新状态。',
+    '以【我的时间】（较早的是【你的时间】）开头的消息是你自己定的闹钟和留给自己的话，不是用户说的话；把它们当作你自己的安排来记，不要算作用户发言。',
+    '开头写着“这是我最近的聊天记录”（较早的写着“这是我们最近的聊天记录”、“最近的聊天记忆”或“最近的相处记忆”）的记忆资料、以【别处的近期记录】开头的跨会话同步记录和以【我记着的事】开头的笔记、系统提示里的自述和世界提示词、以【别处的动静】开头的未读计数、以“Time sampled”开头或含“我的时间没有限制”的时间块，以及以【每轮提示】、【我的闹钟】、“对话里的关键词不清楚的话”（旧版留下的提醒）或“笔记中没有的”开头的提醒，都不要写进摘要。以【我的心情值】开头的是已经不用的旧心情快照，也不要写进摘要。工具调用过程已从会话中删除，不要提及工具。',
+    perspectiveRule,
+  ].join('\n');
+}
+function buildMergeInstruction(selfName?: string): string {
+  const self = selfName?.trim();
+  const customSelf = self && self !== '我' ? self : undefined;
+  return customSelf
+    ? `按时间顺序合并较早和较晚两段摘要：较早摘要里的重要事实、人物、决定与未完成事项必须保留，不要丢弃或整段跳过；若有重复或后续更正，保留最新状态。合并时继续用「${customSelf}」指代自己，不要使用第一人称「我」「我们」，也不要退回第三人称「她」旁白。`
+    : '按时间顺序合并较早和较晚两段摘要：较早摘要里的重要事实、人物、决定与未完成事项必须保留，不要丢弃或整段跳过；若有重复或后续更正，保留最新状态。合并时继续用第一人称「我」指代自己，不要退回第三人称「她」或名字旁白。';
+}
+type SelfNameResolver = (session: Session) => string | undefined;
+const selfNameResolvers = new WeakMap<object, Set<SelfNameResolver>>();
+export function registerCompactionSelfName(root: object, resolver: SelfNameResolver): () => void {
+  let set = selfNameResolvers.get(root);
+  if (!set) { set = new Set(); selfNameResolvers.set(root, set); }
+  set.add(resolver);
+  return () => { set!.delete(resolver); };
+}
 // The model tends to echo the checkpoint lead it saw on earlier summaries; the frame adds it once.
 const leadEcho = /^以下是此前交流的摘要[^：:]{0,40}[：:]\s*/;
 const checkpointLead ='以下是此前交流的摘要，工具调用过程已省略；请把它当作已知背景，直接接着当前对话继续：';
@@ -49,11 +71,11 @@ declare module '@deepseek-ai/dsh-session/types' {
  * `maxTokens` is unset.
  */
 interface Policy { thresholdRatio: number; defaultContextWindow: number; headroomTokens: number; summarizationProvider: string; summarizationModel: string; maxTokens: number; maxOverflowRetries: number }
-export interface ToolFreeCompactionConfig extends Partial<Policy> { timeZone?: string; auto?: boolean; modelPolicies?: (Partial<Policy> & { provider: string; model: string })[] }
+export interface ToolFreeCompactionConfig extends Partial<Policy> { timeZone?: string; auto?: boolean; selfName?: string; modelPolicies?: (Partial<Policy> & { provider: string; model: string })[] }
 interface Target { provider: string; model: string }
 
 /** Fold quiet runs in the summary request only. The session keeps every original message. */
-export function foldQuietWakes(messages: readonly Message[]): readonly Message[] {
+export function foldQuietWakes(messages: readonly Message[], isSendTool: (name: string) => boolean = () => false): readonly Message[] {
   const folded: Message[] = [];
   let start = 0, count = 0, current = 0;
   const finish = (end: number, includeCurrent = true) => {
@@ -91,7 +113,7 @@ export function foldQuietWakes(messages: readonly Message[]): readonly Message[]
     } else if (count && message.role === 'user' && !(source.kind === 'dsh-world-life' && source.wakeClosing)) {
       const externalNews = source.kind === 'dsh-world-elsewhere' || source.kind === 'dsh-world-history-delta';
       if (!isInjectedRuntimeMessage(message) || externalNews) finish(index, !externalNews);
-    } else if (count && message.role === 'assistant' && message.content.some(block => block.type === 'tool-call' && ['wechat_send', 'qq_send'].includes(block.name))) {
+    } else if (count && message.role === 'assistant' && message.content.some(block => block.type === 'tool-call' && isSendTool(block.name))) {
       finish(index, false);
     }
   }
@@ -141,19 +163,6 @@ export function toolsUsed(messages: readonly Message[]): string | undefined {
 
 export function hasConversation(messages: readonly Message[]): boolean {
   return messages.some(message => (message.role === 'user' || message.role === 'assistant') && !isInjectedRuntimeMessage(message) && !isTimeContextSource(message.source) && !(message.role === 'user' && isCompactCheckpointSource(message.source)) && visibleText(message.content).trim());
-}
-
-/** Pulls earlier checkpoint prose out of a span so a dedicated merge step can keep it intact (#139). */
-export function extractPriorSummary(messages: readonly Message[]): string | undefined {
-  const parts: string[] = [];
-  for (const message of messages) {
-    if (message.role !== 'user' || !isCompactCheckpointSource(message.source)) continue;
-    let text = visibleText(message.content).trim().replace(leadEcho, '').trim();
-    const toolsIndex = text.indexOf(`\n\n${TOOLS_LEAD}`);
-    if (toolsIndex !== -1) text = text.slice(0, toolsIndex).trim();
-    if (text) parts.push(text);
-  }
-  return parts.length ? parts.join('\n') : undefined;
 }
 
 function routedTarget(session: Session): Target | undefined {
@@ -248,7 +257,7 @@ export const compactsWhole = (engine: unknown): engine is Pick<ToolFreeCompactio
 export default class ToolFreeCompaction extends CompactionEngine {
   static inject = ['llm', 'tokenMeter', 'sessions'];
   static Config = z.object({
-    timeZone: z.string(), auto: z.boolean(),
+    timeZone: z.string(), auto: z.boolean(), selfName: z.string(),
     thresholdRatio: z.number(), defaultContextWindow: z.natural(), headroomTokens: z.natural(), summarizationProvider: z.string(), summarizationModel: z.string(),
     maxTokens: z.natural(), maxOverflowRetries: z.natural(),
     modelPolicies: z.array(z.object({ provider: z.string().required(), model: z.string().required(), thresholdRatio: z.number(), defaultContextWindow: z.natural(), headroomTokens: z.natural(), summarizationProvider: z.string(), summarizationModel: z.string(), maxTokens: z.natural(), maxOverflowRetries: z.natural() })),
@@ -256,6 +265,7 @@ export default class ToolFreeCompaction extends CompactionEngine {
   private readonly policy: Policy;
   private readonly overrides: (Policy & Target)[];
   private readonly timeZone: string;
+  private readonly selfName?: string;
   private readonly warnedTargets = new Set<string>();
   private readonly assumedWindows = new Set<string>();
   private readonly overflowRetries = new WeakMap<object, number>();
@@ -265,6 +275,7 @@ export default class ToolFreeCompaction extends CompactionEngine {
     super(ctx);
     const source = Object.fromEntries(Object.entries(config).filter(([, value]) => value !== undefined)) as ToolFreeCompactionConfig;
     this.timeZone = source.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    this.selfName = source.selfName?.trim() || undefined;
     this.policy = resolvePolicy(source);
     this.overrides = (source.modelPolicies ?? []).map(override => {
       const entry = Object.fromEntries(Object.entries(override).filter(([, value]) => value !== undefined)) as typeof override;
@@ -403,6 +414,10 @@ export default class ToolFreeCompaction extends CompactionEngine {
     };
   }
 
+  protected isSendTool(_name: string): boolean {
+    return false;
+  }
+
   protected async summarize(messages: Message[], agent: RegionAgent, signal?: AbortSignal): Promise<SummaryResult> {
     signal?.throwIfAborted();
     const routed = routedTarget(agent.session) ?? (agent.options.provider && agent.options.model ? { provider: agent.options.provider, model: agent.options.model } : undefined);
@@ -411,9 +426,12 @@ export default class ToolFreeCompaction extends CompactionEngine {
     const model = policy.summarizationModel || routed?.model;
     const { maxTokens } = policy;
     if (!provider || !model) throw new Error('dsh-world: no provider/model configured for compaction');
-    const replayed = toolFreeMessages(foldQuietWakes(messages));
+    // Only summarize messages since the last checkpoint; older history stays in archive.sqlite and diaries.
+    const replayed = toolFreeMessages(
+      foldQuietWakes(messages, name => this.isSendTool(name))
+        .filter(message => !(message.role === 'user' && isCompactCheckpointSource(message.source))),
+    );
     if (!hasConversation(replayed)) throw new Error('dsh-world: no visible conversation remains to summarize');
-    const priorSummary = extractPriorSummary(replayed);
     const { session } = agent;
     const head = session.surface.nodes[0] === undefined ? undefined : session.eventAt(session.surface.nodes[0]);
     const system = head?.type === 'system/message' ? session.deriveEventMessage(head) : null;
@@ -423,19 +441,31 @@ export default class ToolFreeCompaction extends CompactionEngine {
     let requests = 0;
     let usage: TokenUsage | undefined;
     const summaryMessage = (text: string) => createUserMessage({ source: { kind: 'dsh-world-summary-input' }, content: [{ type: 'text', text }] });
+    const resolveSelfName = (): string | undefined => {
+      if (this.selfName) return this.selfName;
+      const root = (Reflect.get(this.ctx, Symbol.for('cordis.root')) as object | undefined) ?? (this.ctx as unknown as { root?: object }).root ?? this.ctx;
+      const resolvers = selfNameResolvers.get(root);
+      if (resolvers) {
+        for (const resolver of resolvers) {
+          const found = resolver(session)?.trim();
+          if (found) return found;
+        }
+      }
+      return undefined;
+    };
+    const activeSelfName = resolveSelfName();
+    const baseSummaryInstruction = buildSummaryInstruction(activeSelfName);
     const requestSummary = async (span: Message[], stage?: SummaryStage, note?: string): Promise<SummaryText> => {
       signal?.throwIfAborted();
       if (++requests > MAX_SUMMARY_REQUESTS) throw new Error('dsh-world: compaction exceeded its summary request limit');
-      const extra = stage === 'merge'
-        ? '按时间顺序合并较早和较晚两段摘要：较早摘要里的重要事实、人物、决定与未完成事项必须保留，不要丢弃或整段跳过；若有重复或后续更正，保留最新状态。'
-        : note;
-      const instruction = extra ? `${summaryInstruction}\n${extra}` : summaryInstruction;
+      const extra = stage === 'merge' ? buildMergeInstruction(activeSelfName) : note;
+      const instruction = extra ? `${baseSummaryInstruction}\n${extra}` : baseSummaryInstruction;
       appendPluginRecord(session, 'plugin:dsh-world/compaction-request', { policyVersion: 2, provider, model, maxTokens, instruction, timeContext,
         replayedMessageIds: stage === 'merge' ? [] : span.map(message => message.id), ...(stage === undefined ? {} : { stage }) });
       await this.ctx.sessions.flush(session);
       const request = [
         ...(system ? [system] : []),
-        ...(stage === 'fragment' && span[0]?.role === 'assistant' ? [summaryMessage('以下是要整理的一段较早对话。')] : []),
+        ...(span[0]?.role === 'assistant' ? [summaryMessage('以下是要整理的一段较早对话。')] : []),
         ...span, summaryMessage(`${instruction}\n\n${timeContext}`),
       ];
       const assembler = new BlockAssembler();
@@ -464,20 +494,14 @@ export default class ToolFreeCompaction extends CompactionEngine {
         return combine(parts);
       }
     }
-    const newOnlyNote = priorSummary
-      ? '以“以下是此前交流的摘要”开头的更早摘要会在下一步单独合并；这里请按时间顺序整理该摘要之后的全部新增对话，从最早的新消息写到最后，不要跳过较早几天。'
-      : undefined;
     let result: SummaryText;
-    try { result = await requestSummary(replayed, undefined, newOnlyNote); }
+    try { result = await requestSummary(replayed); }
     catch (error) {
       if (signal?.aborted || !exceedsContextWindow(error)) throw error;
-      const visible = replayed.filter(message => (message.role === 'user' || message.role === 'assistant') && !isInjectedRuntimeMessage(message) && !isTimeContextSource(message.source) && !(message.role === 'user' && isCompactCheckpointSource(message.source)));
+      const visible = replayed.filter(message => (message.role === 'user' || message.role === 'assistant') && !isInjectedRuntimeMessage(message) && !isTimeContextSource(message.source));
       const parts = splitSummaryMessages(visible, estimate);
       if (!parts) throw error;
       result = await combine(parts);
-    }
-    if (priorSummary) {
-      result = await requestSummary([summaryMessage(`较早的摘要：${priorSummary}\n\n较晚的摘要：${result.text}`)], 'merge');
     }
     const tools = toolsUsed(messages);
     return { summary: [{ type: 'text', text: tools ? `${result.text}\n\n${tools}` : result.text }], rawOutput: result.rawOutput, provider, model, maxTokens, ...(usage ? { usage } : {}) };

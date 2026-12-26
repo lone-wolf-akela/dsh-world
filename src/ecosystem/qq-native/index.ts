@@ -5,10 +5,12 @@ import { fileURLToPath } from 'node:url';
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import { speakerIdentity, conversationKey, type SpeakerIdentity } from 'dsh-world-core/internal/channelIdentity';
+import { channelOutgoingMessage } from 'dsh-world-core/internal/channelDelivery';
+import { chatLabel, speakerIdentity, conversationKey, type SpeakerIdentity } from 'dsh-world-core/internal/channelIdentity';
+import { WORLD_CHANNEL_REGISTRY } from '../../channels.ts';
 import { quotedText, type ChannelContextMessage, type ChannelReference } from '../shared/context.ts';
 import { createBridge, OneBotApiError, OneBotDeliveryUnknownError, OneBotTimeoutError } from './onebot.ts';
-import { createQqHome } from './home.ts';
+import { createQqHome, MAX_QQ_REPLY_TIMEOUT_MS, MIN_QQ_REPLY_TIMEOUT_MS, QQ_REPLY_TIMEOUT_MS } from './home.ts';
 import { admitQqImages, MAX_KEPT_IMAGES, type QqImageSegment } from './images.ts';
 import { createBatcher } from './batch.ts';
 import { createOutbox } from './outbox.ts';
@@ -19,6 +21,7 @@ import { insideDir, reassembleOnChange, type InWorld } from 'dsh-world-core/inte
 import { offerToolGroup, type ToolCatalog } from 'dsh-world-core/internal/toolCatalog';
 import type { ElsewhereSource } from 'dsh-world-core/internal/elsewhere';
 import { isStatusCommand } from 'dsh-world-core/internal/selfStatus';
+import { createQzoneWatch, type QzoneSnapshot } from './qzone.ts';
 import { readJsonState, writeJsonState } from './jsonFile.ts';
 import { createQqDirectory } from './directory.ts';
 import { createQqPresence } from './presence.ts';
@@ -46,6 +49,7 @@ const VOICE_MARK = /\[语音(?: file=[^\]]*)?\]/;
 const QUOTE_MARK = /\[引用消息 id=(-?\d+)\]/;
 const QUOTE_ANY = /\[引用消息 id=-?\d+\]/g;
 const FORWARD_MARK = /\[转发消息 id=([^\]]+)\]/;
+const MAX_FORWARD_NODE_CHARS = 200;
 const MAX_FORWARD_CHARS = 1_500;
 /** How much of a quoted message she reads. */
 const MAX_QUOTED = 300;
@@ -175,6 +179,8 @@ export interface QqNativeConfig {
   contextMessages: number;
   /** 同一会话这几毫秒内说的话攒成一条再问她；0 = 一条一问。 */
   batchQuietMs: number;
+  /** 单轮回复等待超时（毫秒，1–60 分钟，默认 10 分钟）。 */
+  replyTimeoutMs?: number;
   /** 群里什么时候接话：mention 只接被叫到的（被 @ / 被引用她的消息 / 命中关键词），all 每句都接。 */
   groupTrigger: 'mention' | 'all';
   /** 每个群自己的规矩，键是群号；没写的群照 groupTrigger 走。 */
@@ -201,6 +207,8 @@ export interface QqNativeConfig {
 }
 
 export interface QqNativeStatus {
+  qzoneWatch: boolean;
+  qzoneStatus: string;
   enabled: boolean;
   connected: boolean;
   url: string;
@@ -255,10 +263,13 @@ export interface QqNativeStatus {
   mutedUntil: string | null;
   /** 同一个人连发几句合成一次问的窗口（毫秒）。 */
   batchQuietMs: number;
+  /** 单轮回复等待超时（毫秒）。 */
+  replyTimeoutMs: number;
 }
 
 /** 传输层交给通道的那几件（默认是 onebot.js 的 createBridge，测试可以换掉）。 */
 export interface QqTransport {
+  qzoneSnapshot?(active: () => boolean): Promise<QzoneSnapshot>;
   start(): Promise<void>;
   stop(): Promise<void>;
   getState(): string;
@@ -346,6 +357,7 @@ export function createQqNativeModule(deps: {
   inWorld?: InWorld;
   /** Whether the session is her home now: what she says there on her own goes to the owner too. */
   isHome?(sessionId: string): boolean;
+  wakeForQzone?(): Promise<boolean>;
   /** Conversation bound to the current session, used to omit its own QQ news. */
   sessionKey?(sessionId: string): string | undefined;
   partnerMessage?(identity: SpeakerIdentity, text: string, sentAt: number): void;
@@ -368,6 +380,7 @@ export function createQqNativeModule(deps: {
     getGroupMemberInfo: (gid, uid) => client?.getGroupMemberInfo ? client.getGroupMemberInfo(gid, uid) : Promise.reject(new Error('unsupported')),
   });
   const presence = createQqPresence();
+  let lastSelfId = '';
   let lastGroupInput = -Infinity;
   const attached = new Map<Agent, () => void>();
   const inside = (agent: Agent) => !deps.inWorld || deps.inWorld(agent.session);
@@ -377,6 +390,7 @@ export function createQqNativeModule(deps: {
     home: async identity => { const agent = await deps.home(identity); attach(agent); return agent; },
     inWorld: deps.inWorld,
     timeZone: deps.timeZone,
+    replyTimeoutMs: () => settings().replyTimeoutMs ?? QQ_REPLY_TIMEOUT_MS,
     logger: deps.logger,
   });
   const seen = recentIds(SEEN_LIMIT);
@@ -478,6 +492,27 @@ export function createQqNativeModule(deps: {
         presence.markRead(kind, targetId, { name, speaker: '我自己', at, self: true });
         return true;
       },
+      recordOutgoing: (kind, targetId, text, confirmed, context) => {
+        if (!context?.deferContext) return;
+        const c = settings();
+        const accountId = lastSelfId || '0';
+        const conversationName = c.aliases?.[targetId] || (kind === 'group' ? `群 ${targetId}` : undefined);
+        const identity = speakerIdentity({
+          channel: 'qq', accountId, conversationType: kind, conversationId: targetId,
+          speakerId: `qq:${accountId}`, ...(conversationName ? { conversationName } : {}),
+        });
+        const delivery = confirmed
+          ? { status: 'sent' as const, confirmed: 1, total: 1 }
+          : { status: 'uncertain' as const, confirmed: 0, total: 1 };
+        const target = chatLabel('qq', kind, conversationName ?? targetId, WORLD_CHANNEL_REGISTRY);
+        context.deferContext(channelOutgoingMessage({
+          worldId: deps.worldId,
+          identity,
+          messages: [{ type: 'text', text }],
+          delivery,
+          note: confirmed ? `（已发往${target}。）` : `（发往${target}的结果尚未确认，请勿盲目重发。）`,
+        }));
+      },
       sendPoke: target => {
         if (!client?.sendPoke) throw new Error('当前传输层不支持戳一戳');
         return client.sendPoke(target);
@@ -572,8 +607,9 @@ export function createQqNativeModule(deps: {
 
   // 拨过的开关写在 stateFile 里，重载不丢；配置里那个是出厂默认。
   type Overrides = {
+    qzoneWatch?: boolean;
     autoReply?: boolean; bridge?: { port?: number }; mutedUntil?: string | null;
-    allowPrivate?: string[]; allowGroups?: string[]; batchQuietMs?: number;
+    allowPrivate?: string[]; allowGroups?: string[]; batchQuietMs?: number; replyTimeoutMs?: number;
     groupTrigger?: 'mention' | 'all'; groupTriggers?: Record<string, 'mention' | 'all'>;
     groupKeywords?: string[]; forwardOwn?: boolean; ownerAlwaysReply?: boolean; splitSentences?: boolean; aliases?: Record<string, string>;
     wsUrl?: string; accessToken?: string; ownerQQ?: string; clientPath?: string; webuiUrl?: string;
@@ -584,13 +620,14 @@ export function createQqNativeModule(deps: {
     const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
     const loaded = readJsonState(deps.stateFile, (value): value is Overrides => {
       if (!record(value)) return false;
-      const { mutedUntil, batchQuietMs, groupTrigger, groupTriggers, aliases, bridge } = value;
+      const { mutedUntil, batchQuietMs, replyTimeoutMs, groupTrigger, groupTriggers, aliases, bridge } = value;
       const validTrigger = (trigger: unknown) => trigger === 'mention' || trigger === 'all';
-      return ['autoReply', 'forwardOwn', 'ownerAlwaysReply', 'splitSentences'].every(key => value[key] === undefined || typeof value[key] === 'boolean')
+      return ['autoReply', 'qzoneWatch', 'forwardOwn', 'ownerAlwaysReply', 'splitSentences'].every(key => value[key] === undefined || typeof value[key] === 'boolean')
         && ['wsUrl', 'accessToken', 'ownerQQ', 'clientPath', 'webuiUrl'].every(key => value[key] === undefined || typeof value[key] === 'string')
         && ['allowPrivate', 'allowGroups', 'groupKeywords'].every(key => value[key] === undefined || (Array.isArray(value[key]) && value[key].every(item => typeof item === 'string')))
         && (mutedUntil == null || typeof mutedUntil === 'string')
         && (batchQuietMs === undefined || Number.isFinite(batchQuietMs))
+        && (replyTimeoutMs === undefined || (typeof replyTimeoutMs === 'number' && Number.isInteger(replyTimeoutMs) && replyTimeoutMs >= MIN_QQ_REPLY_TIMEOUT_MS && replyTimeoutMs <= MAX_QQ_REPLY_TIMEOUT_MS))
         && (groupTrigger === undefined || validTrigger(groupTrigger))
         && (groupTriggers === undefined || (record(groupTriggers) && Object.values(groupTriggers).every(validTrigger)))
         && (aliases === undefined || (record(aliases) && Object.values(aliases).every(alias => typeof alias === 'string')))
@@ -608,28 +645,6 @@ export function createQqNativeModule(deps: {
     if (!file || overridesReadOnly) return;
     try { writeJsonState(file, overrides, true); } catch (error) { deps.logger.warn('QQ 原生通道：开关没存下来', error); }
   }
-  type QqCfcProofRecord = {
-    transportId: string;
-    target: string;
-    selfId?: string;
-    messageId?: string;
-    bodyDigest?: string;
-    ts: string;
-    status: 'sent' | 'failed' | 'unknown';
-  };
-  const cfcProofFile = deps.stateFile ? join(dirname(deps.stateFile), 'qq-cfc-proofs.json') : undefined;
-  const cfcProofs = new Map<string, QqCfcProofRecord>();
-  if (cfcProofFile) {
-    const loaded = readJsonState(cfcProofFile, (value): value is QqCfcProofRecord[] =>
-      Array.isArray(value) && value.every(item => !!item && typeof item === 'object'
-        && typeof (item as Record<string, unknown>).transportId === 'string'
-        && typeof (item as Record<string, unknown>).target === 'string'
-        && ['sent', 'failed', 'unknown'].includes(String((item as Record<string, unknown>).status))));
-    if (loaded.ok && loaded.found) {
-      for (const item of loaded.data.slice(-256)) cfcProofs.set(item.transportId, item);
-    }
-  }
-
   /** The configuration with whatever the panel changed laid over it. */
   const settings = (): QqNativeConfig => {
     const base = deps.config();
@@ -640,6 +655,7 @@ export function createQqNativeModule(deps: {
       ...(overrides.allowPrivate === undefined ? {} : { allowPrivate: overrides.allowPrivate }),
       ...(overrides.allowGroups === undefined ? {} : { allowGroups: overrides.allowGroups }),
       ...(overrides.batchQuietMs === undefined ? {} : { batchQuietMs: overrides.batchQuietMs }),
+      ...(overrides.replyTimeoutMs === undefined ? {} : { replyTimeoutMs: overrides.replyTimeoutMs }),
       ...(overrides.groupTriggers === undefined ? {} : { groupTriggers: overrides.groupTriggers }),
       ...(overrides.groupKeywords === undefined ? {} : { groupKeywords: overrides.groupKeywords }),
       ...(overrides.forwardOwn === undefined ? {} : { forwardOwn: overrides.forwardOwn }),
@@ -658,6 +674,19 @@ export function createQqNativeModule(deps: {
     const until = config.mutedUntil.trim();
     return until && Date.now() < Date.parse(until) ? until : null;
   };
+
+  const qzone = createQzoneWatch({
+    online() {
+      const config = settings();
+      return !stopped && !!overrides.qzoneWatch && config.enabled && !mutedUntil(config) && client?.getState() === 'online';
+    },
+    async read(active) {
+      if (!client?.qzoneSnapshot) throw new OneBotApiError({ status: 'failed', retcode: 1404 });
+      return client.qzoneSnapshot(active);
+    },
+    wake: async () => await deps.wakeForQzone?.() ?? false,
+    warn: message => deps.logger.warn(message),
+  });
 
   async function sendNow({ kind, target, parts }: Outgoing): Promise<string> {
     if (!client) throw new Error('QQ 通道没连上');
@@ -687,6 +716,10 @@ export function createQqNativeModule(deps: {
     ...(deps.stateFile ? { file: join(dirname(deps.stateFile), 'qq-native-outbox.json') } : {}),
     restoreTtlMs: RESTORE_OUTBOX_TTL_MS,
     stillAllowed: canDeliver,
+    onPersistError: error => {
+      stats.lastError = `QQ 待发队列落盘失败，暂不重发（避免重复发送）：${errorText(error)}`;
+      deps.logger.warn(stats.lastError);
+    },
     dropped: (_item, reason, error) => {
       if (reason === 'error') {
         stats.failed += 1;
@@ -888,6 +921,7 @@ export function createQqNativeModule(deps: {
     if (!config.enabled) return;
     const messageId = message.messageId;
     const selfId = message.selfId;
+    if (selfId) lastSelfId = selfId;
     const userId = message.userId;
     // Her own words come back through the same socket; answering them would be talking to herself.
     if (!userId || userId === selfId) return;
@@ -1036,11 +1070,23 @@ export function createQqNativeModule(deps: {
       } else {
         const lines = nodes.map(node => {
           const who = node.name || (node.userId ? `QQ ${node.userId}` : '某人');
-          const snippet = Array.from(node.text).slice(0, 200).join('');
+          const chars = Array.from(node.text);
+          const snippet = chars.length > MAX_FORWARD_NODE_CHARS
+            ? `${chars.slice(0, MAX_FORWARD_NODE_CHARS).join('')}…（已截断，原文共 ${chars.length} 字）`
+            : node.text;
           return `- ${who}: ${snippet || '（空消息）'}`;
         });
-        const joined = `【合并转发（共 ${nodes.length} 条）】\n${lines.join('\n')}`;
-        expansion = Array.from(joined).slice(0, MAX_FORWARD_CHARS).join('');
+        const head = `【合并转发（共 ${nodes.length} 条）】\n`;
+        const tail = '\n【合并转发结束】';
+        const joined = `${head}${lines.join('\n')}${tail}`;
+        const totalChars = Array.from(joined);
+        if (totalChars.length > MAX_FORWARD_CHARS) {
+          const notice = `\n…（合并转发已截断，展开后共 ${totalChars.length} 字）${tail}`;
+          const room = Math.max(0, MAX_FORWARD_CHARS - Array.from(notice).length);
+          expansion = `${totalChars.slice(0, room).join('')}${notice}`;
+        } else {
+          expansion = joined;
+        }
       }
     } catch (error) {
       deps.logger.warn(`QQ 展开合并转发失败: ${errorText(error)}`);
@@ -1240,7 +1286,11 @@ export function createQqNativeModule(deps: {
         const realGroupName = await directory.groupName(identity.conversationId);
         if (realGroupName) askIdentity = { ...identity, conversationName: realGroupName };
       }
-      const text = gathered.length === 1 ? gathered[0]!.text : gathered.map(item => isGroup && item.who ? `${item.who}: ${item.text}` : item.text).join('\n');
+      const text = gathered.length === 1
+        ? gathered[0]!.text
+        : isGroup
+          ? gathered.map(item => item.who ? `${item.who}: ${item.text}` : item.text).join('\n')
+          : gathered.map(item => item.text).join('\n\n');
       const images = gathered.flatMap(item => item.images.map(image => ({ ...image, identity: item.identity })));
       const sentAt = gathered.findLast(item => item.sentAt !== undefined)?.sentAt;
       if (holdBatch(key, gathered, settings())) return;
@@ -1416,6 +1466,8 @@ export function createQqNativeModule(deps: {
       allowGroupsIds: [...config.allowGroups],
       autoReply: config.autoReply,
       forwardOwn: config.forwardOwn,
+      qzoneWatch: !!overrides.qzoneWatch,
+      qzoneStatus: qzone.status(),
       ownerAlwaysReply: Boolean(config.ownerAlwaysReply),
       splitSentences: Boolean(config.splitSentences),
       aliases: { ...(config.aliases ?? {}) },
@@ -1444,6 +1496,7 @@ export function createQqNativeModule(deps: {
       outbox: outbox.size,
       mutedUntil: mutedUntil(config),
       batchQuietMs: config.batchQuietMs,
+      replyTimeoutMs: config.replyTimeoutMs ?? QQ_REPLY_TIMEOUT_MS,
     };
   }
 
@@ -1625,73 +1678,36 @@ export function createQqNativeModule(deps: {
     status,
     launchClient,
     currentOwner: () => settings().ownerQQ,
-    cfcAvailable(target: string) {
-      const config = settings();
-      return !!target && target === config.ownerQQ && config.allowPrivate.includes(target)
-        && canDeliver({ kind: 'private', target, source: 'own' }) && client?.getState() === 'online';
-    },
-    async cfcSend(
-      targetOrRoute: string | { target: string; transportId?: string; bodyDigest?: string },
-      text: string,
-      signal: AbortSignal,
-    ): Promise<'sent' | 'failed' | 'unknown' | 'cancelled'> {
-      const target = typeof targetOrRoute === 'string' ? targetOrRoute : targetOrRoute.target;
-      const transportId = typeof targetOrRoute === 'string' ? undefined : targetOrRoute.transportId;
-      const bodyDigest = typeof targetOrRoute === 'string' ? undefined : targetOrRoute.bodyDigest;
-      const config = settings();
-      if (signal.aborted) return 'cancelled';
-      if (!target || target !== config.ownerQQ || !config.allowPrivate.includes(target) || !canDeliver({ kind: 'private', target, source: 'own' })
-        || client?.getState() !== 'online' || !text.trim() || [...text].length > 1800) return 'failed';
-      // This route is text-only; ambiguous OneBot outcomes must not reach the ordinary retry queue.
-      const recordProof = (outcome: 'sent' | 'failed' | 'unknown', messageId?: string) => {
-        if (!transportId) return;
-        const entry: QqCfcProofRecord = {
-          transportId, target, ...(messageId ? { messageId } : {}),
-          ...(bodyDigest ? { bodyDigest } : {}), ts: new Date().toISOString(), status: outcome,
-        };
-        cfcProofs.set(transportId, entry);
-        if (cfcProofs.size > 256) cfcProofs.delete(cfcProofs.keys().next().value!);
-        if (cfcProofFile) {
-          try { writeJsonState(cfcProofFile, [...cfcProofs.values()], true); }
-          catch (err) { deps.logger.warn(`QQ CfC 投递证明落盘失败: ${errorText(err)}`); }
-        }
-      };
-      try {
-        const result = await sendNow({ kind: 'private', target, source: 'own', parts: [{ type: 'text', text }] });
-        const status = result ? 'sent' : 'unknown';
-        recordProof(status, result || undefined);
-        return status;
-      } catch (error) {
-        const status = error instanceof OneBotApiError ? 'failed' : 'unknown';
-        recordProof(status);
-        return status;
-      }
-    },
-    cfcProof(transportId: string, target: string): 'sent' | 'failed' | 'unknown' | undefined {
-      const found = cfcProofs.get(transportId);
-      if (!found || found.target !== target) return undefined;
-      return found.status;
-    },
-    cfcProofDetail(transportId: string, target: string): { status: 'sent' | 'failed' | 'unknown'; ts: string; messageId?: string } | undefined {
-      const found = cfcProofs.get(transportId);
-      if (!found || found.target !== target) return undefined;
-      return { status: found.status, ts: found.ts, ...(found.messageId ? { messageId: found.messageId } : {}) };
-    },
     groupSpokeSince: (now: Date, since: number) => lastGroupInput >= since && lastGroupInput <= now.getTime(),
     elsewhere: {
       look: session => `${deps.toolCatalog && !deps.toolCatalog.isOpen(session, 'qq') ? '先用 open_tool_group 打开 qq。' : ''}QQ 群或私聊用 qq_history 看；想主动发往别的会话时用 qq_send，被当前 QQ 会话叫醒时直接写回复即可`,
-      news: (now, session) => !stopped && client?.getState() === 'online' ? presence.unread(now, deps.sessionKey?.(session.id)) : [],
+      news: (now, session) => {
+        if (stopped || client?.getState() !== 'online') return [];
+        const news = presence.unread(now, deps.sessionKey?.(session.id));
+        if (deps.isHome?.(session.id) && (!deps.inWorld || deps.inWorld(session))) news.push(...qzone.news());
+        return news;
+      },
     } satisfies ElsewhereSource,
     /**
      * 面板上拨的那些：会不会自己回、静默到几点（null 立刻恢复）、白名单（整组换掉，空数组谁都不收）
      * 以及连接配置热更新。一次请求里给的几项一起生效。
      */
     update(patch: NativePatch): QqNativeStatus {
+      if (patch.qzoneWatch !== undefined) {
+        if (overridesReadOnly) throw new Error('QQ 设置文件损坏，已保留原件');
+        const next = { ...overrides, qzoneWatch: patch.qzoneWatch };
+        try { if (deps.stateFile) writeJsonState(deps.stateFile, next, true); }
+        catch { throw new Error('QQ 空间监听设置保存失败'); }
+        overrides.qzoneWatch = patch.qzoneWatch;
+        qzone.restart(started && !stopped && patch.qzoneWatch);
+        return status();
+      }
       if (patch.autoReply !== undefined) overrides.autoReply = patch.autoReply;
       if (patch.mutedUntil !== undefined) overrides.mutedUntil = patch.mutedUntil;
       if (patch.allowPrivate !== undefined) overrides.allowPrivate = patch.allowPrivate;
       if (patch.allowGroups !== undefined) overrides.allowGroups = patch.allowGroups;
       if (patch.batchQuietMs !== undefined) overrides.batchQuietMs = patch.batchQuietMs;
+      if (patch.replyTimeoutMs !== undefined) overrides.replyTimeoutMs = patch.replyTimeoutMs;
       if (patch.groupTrigger !== undefined) overrides.groupTrigger = patch.groupTrigger;
       // 整组换掉，不是逐个合：面板那边是把每个群的下拉一起交上来的，合进去的话，某个群被删掉的行会一直留着。
       // 给空对象就是全部回到全局默认。
@@ -1718,6 +1734,7 @@ export function createQqNativeModule(deps: {
         void client?.stop();
         client = undefined;
         startClient(next);
+        qzone.restart(!!overrides.qzoneWatch);
       }
       return status();
     },
@@ -1728,6 +1745,7 @@ export function createQqNativeModule(deps: {
       started = true;
       startClient(config);
       outbox.start();
+      qzone.restart(!!overrides.qzoneWatch);
       disposers.push(forwardOwnTurns());
       if (deps.inWorld) for (const agent of deps.ctx.agents.list()) attach(agent);
     },
@@ -1740,6 +1758,7 @@ export function createQqNativeModule(deps: {
       for (const agent of attached.keys()) detach(agent);
       presence.clear();
       batches.clear();
+      qzone.restart(false);
       outbox.stop();
       home.stop();
       void client?.stop();

@@ -1,6 +1,7 @@
 import type { OutletConfig } from './outlets.ts';
 import type { SessionHeader } from '@deepseek-ai/dsh-session';
 import type { SpeakerIdentity } from './channelIdentity.ts';
+import type { ChannelRegistry } from './channelRegistry.ts';
 import type { MemoryArchiveScope } from './archiveSelection.ts';
 
 export interface WorldConfig {
@@ -23,9 +24,9 @@ export interface WorldConfig {
     /** Custom self-reference (e.g. character name) when persona avoids first-person 「我」. */
     selfName?: string;
     privateRoute?: { provider: string; model: string; audited: boolean; finalOnly?: boolean };
+    /** @deprecated Built-in Qwen embedding scorer was removed; kept so legacy configs still load. */
     embedding?: { modelPath: string; pythonPath?: string };
     proactive?: boolean;
-    proactiveChannel?: 'room' | 'qq' | 'wechat';
     dream?: { enabled?: boolean };
     llm?: {
       preview?: boolean;
@@ -36,9 +37,10 @@ export interface WorldConfig {
       reasoning?: { observe?: string; reflect?: string; proactive?: string };
       maxTokens?: { observe?: number; reflect?: number };
       observeContextTurns?: number;
+      reflectionMaxCalls?: number;
     };
     scorer?: {
-      /** Default without a configured local embedding path: 'llm-inline'. */
+      /** @deprecated Built-in 'local-qwen' scorer was removed; runtime always uses 'llm-inline'. */
       type?: 'local-qwen' | 'llm-inline';
       calibration?: 'levels' | 'numeric';
       localQwen?: {
@@ -96,8 +98,10 @@ export interface WorldConfig {
   };
   /** Asks npm once a day whether a newer release is out, for the console (default on); false sends nothing. */
   updateCheck?: boolean;
+  /** Anonymous aggregate usage telemetry (default on / opt-out); false disables sending completely. */
+  telemetry?: { enabled?: boolean };
   /** QQ straight to OneBot: no qq-bridge process, the plugin owns the sockets, the sessions and the state. */
-  qqNative?: { wsUrl?: string; accessToken?: string; allowPrivate?: string[]; ownerQQ?: string; allowGroups?: string[]; autoReply?: boolean; batchQuietMs?: number; contextMessages?: number; bindHomeSession?: 'owner' | 'all' | 'none' | '';
+  qqNative?: { wsUrl?: string; accessToken?: string; allowPrivate?: string[]; ownerQQ?: string; allowGroups?: string[]; autoReply?: boolean; batchQuietMs?: number; replyTimeoutMs?: number; contextMessages?: number; bindHomeSession?: 'owner' | 'all' | 'none' | '';
     /** 群里什么时候接话：mention 只接被叫到的（被 @ / 被引用她的话 / 命中关键词），all 每句都接。 */
     groupTrigger?: 'mention' | 'all';
     /** 每个群自己的规矩，键是群号；没写的群照 groupTrigger 走。 */
@@ -116,6 +120,23 @@ export interface WorldConfig {
     aliases?: Record<string, string>;
     /** Legacy balcony settings, read only during migration. */
     bridge?: { port?: number; token?: string; title?: string; contextMessages?: number };
+  };
+  /** Telegram: getUpdates long polling straight to the Bot API (v6 §5). `enabled` is the allow layer; the console's runtime switch is `telegramEnabled` in world.json. */
+  telegram?: {
+    enabled?: boolean;
+    botToken?: string;
+    allowUsers?: string[];
+    ownerTelegramId?: string;
+    allowGroups?: string[];
+    autoReply?: boolean;
+    forwardOwn?: boolean;
+    contextMessages?: number;
+    batchQuietMs?: number;
+    groupTrigger?: 'mention' | 'all';
+    groupTriggers?: Record<string, 'mention' | 'all'>;
+    groupKeywords?: string[];
+    mutedUntil?: string;
+    bindHomeSession?: 'owner' | 'all' | 'none' | '';
   };
   /** Run the Windows adapter for as long as the WeChat module runs; naming both parameters here is the standing permission for it to send (`--allow-send`). */
   wechatAdapter?: { python?: string; config?: string };
@@ -139,6 +160,7 @@ export interface ConversationRecord extends Partial<SpeakerIdentity> {
   content: string;
   status: 'complete' | 'interrupted';
   wechatDelivery?: DeliveryState;
+  delivery?: DeliveryState;
 }
 export interface ArchiveScope {
   worldId: string;
@@ -146,6 +168,7 @@ export interface ArchiveScope {
   inheritedEventCount: number;
   turn: number;
   reviewOnlyTurn?: boolean;
+  channels?: ChannelRegistry;
 }
 export interface ArchiveCursor {
   date: string;

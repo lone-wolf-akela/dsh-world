@@ -33,10 +33,11 @@ export function cfcRouteKey(provider?: string, model?: string): string | undefin
   return p && m ? `${p}/${m}` : undefined;
 }
 
-interface WorldSettings { running: boolean; listenEnabled?: boolean; started?: true; resumeAt?: number; dailyBudget?: number; memoryTurns?: number; memoryBlock?: MemoryBlockLimits; coldHours?: number; autoRecall?: boolean; selfMaxChars?: number; wikiCatalogMaxChars?: number; turnPrompt?: string; archiveScope?: MemoryArchiveScope; workspacePermission?: string; chatModel?: ModelRouteSelection; sidecarModel?: ModelRouteSelection | null; sidecarReasoningEffort?: string; wechatContext?: number; wechatBufferSeconds?: number; wechatPartner?: string; wechatEnabled?: boolean; cottageEnabled?: boolean; qqEnabled?: boolean; balconyPort?: number; computerEnabled?: boolean; desktopEnabled?: boolean; compactAfterReview?: boolean; compactionSwapped?: boolean; consoleSwitchesOnly?: boolean; reviewTime?: string; wakeTime?: string; inboxEnabled?: boolean; inboxMode?: InboxMode; inboxIgnore?: string[]; inboxAllow?: string[]; cfc?: { enabled?: boolean; audited?: boolean; auditedRoutes?: string[]; recallThreshold?: number; expressionThreshold?: number } }
+interface HeaderEntries { cottage: boolean; memory: boolean }
+interface WorldSettings { running: boolean; listenEnabled?: boolean; started?: true; resumeAt?: number; dailyBudget?: number; memoryTurns?: number; memoryBlock?: MemoryBlockLimits; coldHours?: number; autoRecall?: boolean; headerEntries?: Partial<HeaderEntries>; selfMaxChars?: number; wikiCatalogMaxChars?: number; turnPrompt?: string; archiveScope?: MemoryArchiveScope; workspacePermission?: string; chatModel?: ModelRouteSelection; sidecarModel?: ModelRouteSelection | null; sidecarReasoningEffort?: string; wechatContext?: number; wechatBufferSeconds?: number; wechatPartner?: string; wechatEnabled?: boolean; cottageEnabled?: boolean; qqEnabled?: boolean; telegramEnabled?: boolean; balconyPort?: number; computerEnabled?: boolean; desktopEnabled?: boolean; compactAfterReview?: boolean; compactionSwapped?: boolean; consoleSwitchesOnly?: boolean; reviewTime?: string; wakeTime?: string; inboxEnabled?: boolean; inboxMode?: InboxMode; inboxIgnore?: string[]; inboxAllow?: string[]; cfc?: { enabled?: boolean; audited?: boolean; auditedRoutes?: string[]; recallThreshold?: number; expressionThreshold?: number } }
 export interface InboxSettingsPatch { mode?: InboxMode; ignore?: readonly string[] | null; allow?: readonly string[] }
 /** Places in the memory block when nothing else is set. */
-export const DEFAULT_MEMORY_BLOCK = Object.freeze({ notes: 50, turns: 50 });
+export const DEFAULT_MEMORY_BLOCK = Object.freeze({ notes: 50, turns: 100 });
 export const DEFAULT_MEMORY_TURNS = DEFAULT_MEMORY_BLOCK.notes + DEFAULT_MEMORY_BLOCK.turns;
 /** Hours a session stays silent before its next turn re-reads her memory block and prompt (#36); see `runtime.ts`. */
 export const DEFAULT_COLD_HOURS = 24, MAX_COLD_HOURS = 720;
@@ -49,7 +50,7 @@ export const DEFAULT_WECHAT_BUFFER_SECONDS = 3, MAX_WECHAT_BUFFER_SECONDS = 30;
  * button does, and she spent a turn each time looking for a button that was not there; Windows' own notifications are
  * about the machine. Named by executable or notification id, so they hold in every display language.
  */
-export const DEFAULT_INBOX_IGNORE: readonly string[] = ['conhost', 'OpenConsole', 'msrdc', 'mstsc', 'explorer', 'Windows.SystemToast', 'Microsoft.Windows'];
+export const DEFAULT_INBOX_IGNORE: readonly string[] = ['conhost', 'OpenConsole', 'powershell', 'pwsh', 'cmd', 'WindowsTerminal', 'Microsoft.WindowsTerminal', 'niu', 'msrdc', 'mstsc', 'explorer', 'dsh-*', 'Windows.SystemToast', 'Microsoft.Windows'];
 export const MAX_INBOX_NAMES = 50, MAX_INBOX_NAME = 100;
 
 /**
@@ -76,6 +77,7 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
     ...(validMemoryBlockLimits(stored?.memoryBlock) ? { memoryBlock: stored.memoryBlock } : {}),
     ...(validColdHours(stored?.coldHours) ? { coldHours: stored.coldHours } : {}),
     ...(stored?.autoRecall === false ? { autoRecall: false } : {}),
+    ...(parseHeaderEntries(stored?.headerEntries) ? { headerEntries: parseHeaderEntries(stored?.headerEntries) } : {}),
     ...(validMaxChars(stored?.selfMaxChars) ? { selfMaxChars: stored.selfMaxChars } : {}),
     ...(validMaxChars(stored?.wikiCatalogMaxChars) ? { wikiCatalogMaxChars: stored.wikiCatalogMaxChars } : {}),
     ...(turnPrompt ? { turnPrompt } : {}),
@@ -89,6 +91,7 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
     ...(validWechatPartner(stored?.wechatPartner) ? { wechatPartner: stored.wechatPartner } : {}),
     ...(typeof stored?.wechatEnabled === 'boolean' ? { wechatEnabled: stored.wechatEnabled } : {}),
     ...(typeof stored?.qqEnabled === 'boolean' ? { qqEnabled: stored.qqEnabled } : {}),
+    ...(typeof stored?.telegramEnabled === 'boolean' ? { telegramEnabled: stored.telegramEnabled } : {}),
     ...(validBalconyPort(stored?.balconyPort) ? { balconyPort: stored.balconyPort } : {}),
     ...(typeof stored?.computerEnabled === 'boolean' ? { computerEnabled: stored.computerEnabled } : {}),
     ...(typeof stored?.desktopEnabled === 'boolean' ? { desktopEnabled: stored.desktopEnabled } : {}),
@@ -237,6 +240,24 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
       const { autoRecall: _old, ...rest } = settings;
       save(on ? rest : { ...rest, autoRecall: false });
     },
+    /** Visibility of the top conversation header shortcuts (both default on; #191). */
+    headerEntries: (): HeaderEntries => ({
+      cottage: settings.headerEntries?.cottage !== false,
+      memory: settings.headerEntries?.memory !== false,
+    }),
+    setHeaderEntries(patch: Partial<HeaderEntries>): HeaderEntries {
+      const { headerEntries: old, ...rest } = settings;
+      const next: HeaderEntries = {
+        cottage: patch.cottage ?? old?.cottage !== false,
+        memory: patch.memory ?? old?.memory !== false,
+      };
+      const stored: Partial<HeaderEntries> = {
+        ...(next.cottage ? {} : { cottage: false }),
+        ...(next.memory ? {} : { memory: false }),
+      };
+      save(Object.keys(stored).length ? { ...rest, headerEntries: stored } : rest);
+      return next;
+    },
     selfMaxChars: () => settings.selfMaxChars ?? configured.selfMaxChars ?? DEFAULT_SELF_MAX_CHARS,
     setSelfMaxChars(maxChars: number): number {
       save({ ...settings, selfMaxChars: maxChars });
@@ -261,6 +282,7 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
      */
     wechatEnabled: () => settings.wechatEnabled ?? existsSync(join(worldDir, 'wechat-outbox.sqlite')),
     qqEnabled: () => settings.qqEnabled === true,
+    telegramEnabled: () => settings.telegramEnabled === true,
     /** Her own browser: off until someone turns it on. */
     computerEnabled: () => settings.computerEnabled === true,
     /** Her use of the partner's computer: off until someone turns it on. */
@@ -275,12 +297,12 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
       if (!validBalconyPort(port)) throw new Error('阳台端口必须为 0-65535 的整数');
       save({ ...settings, balconyPort: port });
     },
-    setModules(next: { listen?: boolean; wechat?: boolean; qq?: boolean; computer?: boolean; desktop?: boolean; inbox?: boolean; cottage?: boolean }): void {
-      const { listenEnabled, wechatEnabled, qqEnabled, computerEnabled, desktopEnabled, cottageEnabled, consoleSwitchesOnly: _settled, ...rest } = settings;
-      const wechat = next.wechat ?? wechatEnabled ?? existsSync(join(worldDir, 'wechat-outbox.sqlite')), qq = next.qq ?? qqEnabled === true, computer = next.computer ?? computerEnabled === true, desktop = next.desktop ?? desktopEnabled === true, cottage = next.cottage ?? cottageEnabled === true;
+    setModules(next: { listen?: boolean; wechat?: boolean; qq?: boolean; telegram?: boolean; computer?: boolean; desktop?: boolean; inbox?: boolean; cottage?: boolean }): void {
+      const { listenEnabled, wechatEnabled, qqEnabled, telegramEnabled, computerEnabled, desktopEnabled, cottageEnabled, consoleSwitchesOnly: _settled, ...rest } = settings;
+      const wechat = next.wechat ?? wechatEnabled ?? existsSync(join(worldDir, 'wechat-outbox.sqlite')), qq = next.qq ?? qqEnabled === true, telegram = next.telegram ?? telegramEnabled === true, computer = next.computer ?? computerEnabled === true, desktop = next.desktop ?? desktopEnabled === true, cottage = next.cottage ?? cottageEnabled === true;
       // Turning on both computer switches now must not look like a legacy inbox on the next start.
       const inbox = next.inbox ?? settings.inboxEnabled ?? (computer && desktop ? false : undefined);
-      save({ ...rest, ...((next.listen ?? listenEnabled) ? { listenEnabled: true } : {}), wechatEnabled: wechat, ...(inbox === undefined ? {} : { inboxEnabled: inbox }), ...(qq ? { qqEnabled: true } : {}), ...(computer ? { computerEnabled: true } : {}), ...(desktop ? { desktopEnabled: true } : {}), ...(cottage ? { cottageEnabled: true } : {}), ...(computer || desktop ? { consoleSwitchesOnly: true } : {}) });
+      save({ ...rest, ...((next.listen ?? listenEnabled) ? { listenEnabled: true } : {}), wechatEnabled: wechat, ...(inbox === undefined ? {} : { inboxEnabled: inbox }), ...(qq ? { qqEnabled: true } : {}), ...(telegram ? { telegramEnabled: true } : {}), ...(computer ? { computerEnabled: true } : {}), ...(desktop ? { desktopEnabled: true } : {}), ...(cottage ? { cottageEnabled: true } : {}), ...(computer || desktop ? { consoleSwitchesOnly: true } : {}) });
     },
     /** Her evening look back and her morning wake when nothing is pending; the configured `fallbackWakeTime` is the morning's default. */
     reviewTime: () => settings.reviewTime ?? DEFAULT_REVIEW_TIME,
@@ -372,6 +394,14 @@ export function validModelRoute(value: unknown, allowEffort = true): value is Mo
     if (!allowEffort || typeof candidate.reasoningEffort !== 'string' || !candidate.reasoningEffort.trim()) return false;
   }
   return true;
+}
+function parseHeaderEntries(raw: unknown): Partial<HeaderEntries> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const candidate = raw as Record<string, unknown>;
+  const result: Partial<HeaderEntries> = {};
+  if (candidate.cottage === false) result.cottage = false;
+  if (candidate.memory === false) result.memory = false;
+  return Object.keys(result).length ? result : undefined;
 }
 function parseStoredCfc(raw: unknown): WorldSettings['cfc'] | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;

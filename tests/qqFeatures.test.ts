@@ -2,7 +2,7 @@
 // the panel's whitelist, @全体, and her own words reaching the owner.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -594,7 +594,27 @@ test('incoming forward message is expanded via getForwardMsg before asking her',
   });
   qq.transport.private(incoming({ text: '[转发消息 id=fw123]', segments: [{ type: 'forward', data: { id: 'fw123' } }] }));
   await until(() => qq.asked.length === 1, 'expanded forward message');
-  assert.match(qq.asked[0]!, /【合并转发（共 1 条）】\n- 小明: 聊天 fw123/);
+  assert.match(qq.asked[0]!, /【合并转发（共 1 条）】\n- 小明: 聊天 fw123\n【合并转发结束】/);
+});
+
+test('forward expansion marks node and total truncation and separates following private messages (#210, #211)', async t => {
+  const longNode = '长'.repeat(260);
+  const qq = await channel(t, '看到了', { batchQuietMs: 60 }, 0, {
+    transport: {
+      async getForwardMsg(id) {
+        if (id === 'fw-long') return [{ name: '甲', userId: '1', text: longNode }];
+        return Array.from({ length: 12 }, (_, i) => ({ name: `人${i}`, userId: String(i), text: '字'.repeat(180) }));
+      },
+    },
+  });
+  qq.transport.private(incoming({ messageId: 'f1', text: '[转发消息 id=fw-long]', segments: [{ type: 'forward', data: { id: 'fw-long' } }] }));
+  qq.transport.private(incoming({ messageId: 'f2', text: '紧接着的单独消息' }));
+  await until(() => qq.asked.length === 1, 'batched forward + private message');
+  assert.match(qq.asked[0]!, /…（已截断，原文共 260 字）\n【合并转发结束】\n\n紧接着的单独消息$/);
+
+  qq.transport.private(incoming({ messageId: 'f3', text: '[转发消息 id=fw-total]', segments: [{ type: 'forward', data: { id: 'fw-total' } }] }));
+  await until(() => qq.asked.length === 2, 'total truncated forward');
+  assert.match(qq.asked[1]!, /…（合并转发已截断，展开后共 \d+ 字）\n【合并转发结束】$/);
 });
 
 test('poke at her triggers reply, while poke at others, recalls and member changes go into group context', async t => {
@@ -1139,12 +1159,16 @@ test('拆条不丢字：缩进、空格、空行原样接回去，条数有上�
   assert.equal(splitLongText(spaced).join(''), spaced, '空行和行尾空格都不许被吃掉');
 
   const huge = 'x'.repeat(MAX_MESSAGE_CHARS * 30);
-  const capped = splitLongText(huge);
-  assert.equal(capped.length, MAX_MESSAGE_CHUNKS, '再长也只拆到上限，不无限排队');
-  assert.equal(capped.join(''), huge, '最后一条兜住剩下的全部内容');
+  const splitAll = splitLongText(huge);
+  assert.equal(splitAll.length, 30, '默认按单条上限完整切完，不把超长余量硬塞进第 12 条 (#206)');
+  for (const chunk of splitAll) assert.ok(Array.from(chunk).length <= MAX_MESSAGE_CHARS);
+  assert.equal(splitAll.join(''), huge);
+  const capped = splitLongText(huge, MAX_MESSAGE_CHARS, MAX_MESSAGE_CHUNKS);
+  assert.equal(capped.length, MAX_MESSAGE_CHUNKS, '显式传入 maxChunks 时仍按调用方上限收尾');
+  assert.equal(capped.join(''), huge);
 });
 
-test('超长纯文本在 planReply 里拆成几条，带媒体的段不拆', () => {
+test('超长纯文本与超长带标记段在 planReply 里都按上限拆分，短图文不拆 (#206)', () => {
   const long = Array.from({ length: 80 }, (_, i) => `第${i}段：这一句用来把长度顶上去，句末有标点。`).join('\n');
   const plan = planReply(long);
   assert.ok(plan.messages.length > 1);
@@ -1153,7 +1177,27 @@ test('超长纯文本在 planReply 里拆成几条，带媒体的段不拆', () 
 
   const mixed = `[[img:C:/a.png]]\n\n${'很长的字'.repeat(800)}`;
   const withMedia = planReply(mixed);
-  assert.equal(withMedia.messages.filter(message => Array.isArray(message)).length, 1, '图片那条原样保留，不拆开');
+  assert.equal(withMedia.messages.filter(message => Array.isArray(message)).length, 1, '短图文原样保留，不拆开');
+
+  const textLen = (message: string | QqPart[]) => typeof message === 'string'
+    ? Array.from(message).length
+    : message.reduce((sum, part) => sum + (part.type === 'text' ? Array.from(part.text).length : 0), 0);
+
+  const longFace = planReply(`[[quote]]${'字'.repeat(2000)}[[face:1]]`);
+  assert.equal(longFace.messages.length, 2);
+  for (const message of longFace.messages) assert.ok(textLen(message) <= MAX_MESSAGE_CHARS);
+  assert.deepEqual((longFace.messages[0] as QqPart[])[0], { type: 'reply', id: '' }, '[[quote]] 仍只挂第一条');
+  assert.ok(!(longFace.messages[1] as QqPart[]).some(part => part.type === 'reply'));
+  assert.ok((longFace.messages[1] as QqPart[]).some(part => part.type === 'face' && part.id === '1'));
+
+  const splitAroundFace = planReply(`${'甲'.repeat(1000)}[[face:2]]${'乙'.repeat(1000)}`);
+  assert.equal(splitAroundFace.messages.length, 2);
+  for (const message of splitAroundFace.messages) assert.ok(textLen(message) <= MAX_MESSAGE_CHARS);
+
+  const manyLongSentences = Array.from({ length: 18 }, (_, i) => `第${i}条：${'句'.repeat(400)}。`).join('');
+  const sentencePlan = planReply(manyLongSentences, { splitSentences: true });
+  assert.ok(sentencePlan.messages.length > MAX_MESSAGE_CHUNKS);
+  for (const message of sentencePlan.messages) assert.ok(textLen(message) <= MAX_MESSAGE_CHARS);
 });
 
 test('本地图片发成 base64://：中文目录可用，远程地址与读不到的路径保持原样', async t => {
@@ -1334,29 +1378,6 @@ for (const source of ['busid', 'url'] as const) {
   });
 }
 
-test('CfC QQ route requires the explicit whitelisted owner and never retries an ambiguous OneBot result', async t => {
-  let attempts = 0;
-  const addressed: unknown[] = [];
-  const { module, set } = await channel(t, 'unused', { ownerQQ: '100', allowPrivate: ['100', '101'] }, 0, {
-    transport: { async sendPrivate(target, parts) {
-      addressed.push({ target, parts });
-      if (++attempts === 1) throw new OneBotTimeoutError('fixture', 100);
-      return { messageId: 'qq-ack' };
-    } },
-  });
-  const { signal } = new AbortController();
-  assert.equal(module.cfcAvailable('101'), false);
-  assert.equal(await module.cfcSend('101', '不得发送', signal), 'failed');
-  assert.equal(await module.cfcSend('100', '看 [[at:101]] 原文', signal), 'unknown');
-  assert.equal(attempts, 1);
-  assert.equal(await module.cfcSend('100', '另一次投递', signal), 'sent');
-  assert.equal(attempts, 2);
-  assert.deepEqual(addressed[0], { target: '100', parts: [{ type: 'text', text: '看 [[at:101]] 原文' }] });
-  set({ mutedUntil: new Date(Date.now() + 60_000).toISOString() });
-  assert.equal(await module.cfcSend('100', '静默时不发', signal), 'failed');
-  assert.equal(attempts, 2);
-});
-
 test('[[quote]] 在回复时引用该批最后一条消息 id，主动发言无来源时自动剥离空引用', async t => {
   const qq = await channel(t, text => text.includes('主动') ? '[[quote]]主动找你' : '[[quote]]收到啦', { ownerQQ: '100', forwardOwn: true });
   qq.transport.private(incoming({ messageId: 'msg-quote-1', text: '帮我看看' }));
@@ -1377,4 +1398,44 @@ test('a poke notice is not an automatic quote target even when it supplies an id
   qq.transport.notice('poke', { userId: '100', targetId: '9', selfId: '9', time: 4, messageId: 'notice-1' });
   await until(() => qq.transport.sent.length === 1, 'reply without notice quote');
   assert.deepEqual(qq.transport.sent[0]!.parts, [{ type: 'text', text: '在呀' }]);
+});
+
+test('a persisted QQ retry waits for a durable dequeue and reports the failure once (#205)', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const dir = mkdtempSync(join(tmpdir(), 'qq-outbox-durable-dequeue-'));
+  const file = join(dir, 'outbox.json'), backup = join(dir, 'old.json');
+  const delivered: string[] = [];
+  let offline = true, persistErrors = 0;
+  const outbox = createOutbox<string>({
+    file, intervalMs: 100,
+    send: async item => {
+      if (offline) throw new Error('transport offline');
+      delivered.push(item);
+    },
+    onPersistError: () => { persistErrors += 1; },
+    dropped: () => assert.fail('a transient persistence error must not drop the message'),
+  });
+  t.after(() => { outbox.stop(); rmSync(dir, { recursive: true, force: true }); });
+  outbox.start();
+  assert.equal(await outbox.send('queued'), false);
+  assert.equal(outbox.size, 1);
+
+  renameSync(file, backup);
+  mkdirSync(file);
+  offline = false;
+  t.mock.timers.tick(100);
+  await Promise.resolve();
+  t.mock.timers.tick(100);
+  await Promise.resolve();
+  assert.deepEqual(delivered, [], 'do not send while the stale on-disk record can be restored');
+  assert.equal(outbox.size, 1);
+  assert.equal(persistErrors, 1, 'report the failure once per streak');
+
+  rmSync(file, { recursive: true });
+  renameSync(backup, file);
+  t.mock.timers.tick(100);
+  await Promise.resolve();
+  assert.deepEqual(delivered, ['queued']);
+  assert.equal(outbox.size, 0);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), []);
 });

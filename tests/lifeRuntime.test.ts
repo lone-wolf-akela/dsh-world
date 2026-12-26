@@ -17,6 +17,7 @@ import { hostLife, type LifeHost } from 'dsh-world-core/internal/life/host';
 import ToolFreeCompaction from '../src/compaction.ts';
 import { stepCost } from 'dsh-world-core/internal/life/pricing';
 import { askTurn } from '../src/ecosystem/shared/turn.ts';
+import { WORLD_CHANNEL_REGISTRY } from '../src/channels.ts';
 
 const config = { worldId: 'fish', agentPreset: 'companion', timeZone: 'Asia/Seoul', companionName: '鲸鲸' };
 const textOf = (request: GenerateOptions) => request.messages.map(m => m.content.filter(b => b.type === 'text').map(b => b.text).join('\n')).join('\n');
@@ -73,7 +74,7 @@ async function setup(t: test.TestContext, model: (request: GenerateOptions, inde
   const baseStore = createLifeStore(worldDir, config.timeZone);
   const store = setupOptions.store?.(baseStore) ?? baseStore;
   const options = { worldDir, roomDir: join(worldDir, 'room'), diaryDir: join(worldDir, 'diary'), wikiDir: join(worldDir, 'room', '认识'), noteFile: join(worldDir, 'room', 'note.md'), selfFile: join(worldDir, 'room', 'self.md'), schedule: () => setupOptions.schedule ?? { review: '23:00', wake: '09:00' }, timeZone: config.timeZone, alarmFile: join(worldDir, 'alarm.md') };
-  const make = () => createLifeRuntime({ ctx, config, options, store, host, clock: () => clock.now, timers, selfMaxChars: setupOptions.selfMaxChars, wikiCatalogMaxChars: setupOptions.wikiCatalogMaxChars, alarmJitter: setupOptions.alarmJitter ?? (() => 0), partner: setupOptions.partner, ...(setupOptions.dailyBudget ? { dailyBudget: setupOptions.dailyBudget } : {}), inWorkspace: setupOptions.inWorkspace, alarmContext: setupOptions.alarmContext, reviewHasConversations: setupOptions.reviewHasConversations ?? (() => false), ...(setupOptions.reviewConversations ? { reviewConversations: setupOptions.reviewConversations } : {}), ...(setupOptions.reviewContext ? { reviewContext: setupOptions.reviewContext } : {}), ...(setupOptions.afterReview ? { afterReview: setupOptions.afterReview } : {}) });
+  const make = () => createLifeRuntime({ ctx, config, options, store, host, channels: WORLD_CHANNEL_REGISTRY, clock: () => clock.now, timers, selfMaxChars: setupOptions.selfMaxChars, wikiCatalogMaxChars: setupOptions.wikiCatalogMaxChars, alarmJitter: setupOptions.alarmJitter ?? (() => 0), partner: setupOptions.partner, ...(setupOptions.dailyBudget ? { dailyBudget: setupOptions.dailyBudget } : {}), inWorkspace: setupOptions.inWorkspace, alarmContext: setupOptions.alarmContext, reviewHasConversations: setupOptions.reviewHasConversations ?? (() => false), ...(setupOptions.reviewConversations ? { reviewConversations: setupOptions.reviewConversations } : {}), ...(setupOptions.reviewContext ? { reviewContext: setupOptions.reviewContext } : {}), ...(setupOptions.afterReview ? { afterReview: setupOptions.afterReview } : {}) });
   let life = make();
   cleanup.push(() => life.stop());
   /** Waits out deliveries and the home turns they start, a few rounds deep. */
@@ -924,6 +925,9 @@ test('the detail of a step that finishes after midnight is listed under the new 
   assert.equal(spend.turns?.[0]?.steps, 1);
   assert.equal(spend.turns?.[0]?.yuan, spend.yuan);
   assert.equal(spend.turns?.[0]?.ended, true);
+  // Crossing into the next local day resets the snapshot immediately without waiting for a new turn.
+  s.timers.jump(24 * 3_600_000);
+  assert.deepEqual(s.life.snapshot().spend, { day: '2026-10-25', yuan: 0 });
 });
 test('a fallback alarm that cannot be saved becomes a fault instead of breaking the turn', async t => {
   let failWrites = false;
@@ -1027,9 +1031,9 @@ test('check_alarm tells her what is next; cancel_alarm puts her own alarm back t
   const s = await setup(t, () => textResponse('嗯'));
   await s.start();
   assert.ok(['check_alarm', 'cancel_alarm'].every(name => toolNames(s.requests[0]!).includes(name)));
-  assert.equal(s.life.checkAlarm(), '我现在没有自己定的闹钟。下一次会在 2026-10-24T09:00:00+09:00（还有 21 小时）按平常的时间叫我。');
+  assert.equal(s.life.checkAlarm(), '我现在没有自己定的闹钟。下一次会在 2026-10-24T09:00:00+09:00（还有 21 小时）按平常的时间叫我。（只包含生活线闹钟，不含宿主 schedule_create 定时任务。）');
   s.life.planNext({ after_minutes: 90 }, '看 B 站');
-  assert.equal(s.life.checkAlarm(), '下次提醒在 2026-10-23T13:30:00+09:00（还有 1 小时 30 分），留的念头是「看 B 站」。');
+  assert.equal(s.life.checkAlarm(), '下次提醒在 2026-10-23T13:30:00+09:00（还有 1 小时 30 分），留的念头是「看 B 站」。（只包含生活线闹钟，不含宿主 schedule_create 定时任务。）');
   assert.equal(s.life.cancelAlarm(), '取消了 2026-10-23T13:30:00+09:00 的提醒：「看 B 站」。不另定的话，我就休息到 2026-10-24T09:00:00+09:00。');
   assert.deepEqual(s.alarm(), { at: '2026-10-24T00:00:00.000Z', source: 'fallback' });
   assert.equal(s.life.cancelAlarm(), '现在没有我自己定的闹钟，不用取消。下一次会在 2026-10-24T09:00:00+09:00 按平常的时间叫我。');
@@ -1123,6 +1127,8 @@ test('the alarm state says what is set and what for; nothing set, no thought, al
   assert.equal(alarm.alarmStateText(set('fallback'), now, config.timeZone), '【我的闹钟】\n下次提醒：2026-12-09 21:00（默认早晨提醒）');
   assert.equal(alarm.alarmStateText(set('plan'), new Date('2026-12-09T12:01:00.000Z'), config.timeZone), '【我的闹钟】\n下次提醒：2026-12-09 21:00（已经到点）');
   assert.equal(alarm.alarmStateText(undefined, now, config.timeZone), '【我的闹钟】\n现在没有闹钟。');
+  const stale = alarm.reviewText({ at: '2026-10-22T14:00:00.000Z', day: '2026-10-22' }, new Date('2026-10-23T03:00:00.000Z'), { from: 0, to: 1, hasConversations: false, diaryDir: 'd', selfFile: 's' }, config.timeZone, '09:00');
+  assert.match(stale, /已晚到超过 6 小时，不必按原时间重做/);
 
   const s = await setup(t, () => textResponse('嗯'));
   await s.start();

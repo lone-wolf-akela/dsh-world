@@ -38,7 +38,7 @@ export interface WorldPromptSource {
   /** Optional console text, read at the first step of a conversation turn. */
   turnPrompt?(): string;
   /** Only scoped thought summaries and wake notices may enter the public model context. */
-  cfc?: Partial<Pick<import('./cfc/world.ts').WorldCfc, 'reserveRoom' | 'roomEvent' | 'cancelTrigger' | 'moodNotice' | 'previewInput' | 'observeOutput' | 'roleContract' | 'proactiveReasoningPreset'>>;
+  cfc?: Partial<Pick<import('./cfc/world.ts').WorldCfc, 'startTrigger' | 'settleTrigger' | 'cancelTrigger' | 'moodNotice' | 'previewInput' | 'observeOutput'>>;
   cfcHost?: import('./cfc/privateOutput.ts').CfcPrivateHost;
   cfcHostActive?(): boolean;
   /** Her pending alarm as the plugin writes it, read at each turn's first step; absent or undefined, nothing is said. */
@@ -47,6 +47,8 @@ export interface WorldPromptSource {
   selfMaxChars?(): number;
   /** Her partner's own accounts on other apps (`channel:id`), so her memory says it was them. */
   partnerAccounts?(): ReadonlySet<string>;
+  /** External channel metadata registry injected by an outer bundle. */
+  channels?: import('./channelRegistry.ts').ChannelRegistry;
 }
 /** Her persona, template and 「我」 as last read for one session. */
 interface Sources { persona: string; names: WorldNames; template: string; self?: WorldSelfPrompt & { text: string } }

@@ -22,13 +22,14 @@ const moods = (request: GenerateOptions) => request.messages.filter(message => m
 const content = (text: string) => [{ type: 'text' as const, text }];
 const native = (text: string) => createUserMessage({ source: { kind: 'user' }, content: content(text) });
 
-test('low valence alone does not attribute hurt or a wish to stop chatting', () => {
+test('chat and alarm renderMood omit mood adjectives and numeric levels while moodLabelZh stays intact', () => {
   const ts = '2026-12-16T14:15:00+08:00';
-  const probe = { ...createCfcSdk().engine.probe(ts), mood_label: 'quiet_pout', valence: -.23, arousal: -.02 };
-  const text = renderMood(probe, { now: Date.parse(ts), moment: { kind: 'chat' } });
-  assert.ok(text.includes(moodLabelZh(probe.mood_label)));
-  assert.doesNotMatch(text, /委屈|想安静一会儿/);
-  assert.match(text, /难受/);
+  const base = createCfcSdk().engine.probe(ts);
+  assert.equal(renderMood({ ...base, mood_label: 'quiet_pout', valence: -.23, arousal: -.02 }, { now: Date.parse(ts), moment: { kind: 'chat', gapMs: 5 * 3_600_000 } }), '');
+  const probe = { ...base, mood_label: 'quiet_pout', valence: -.50, arousal: -.02 };
+  assert.ok(moodLabelZh(probe.mood_label).length > 0);
+  assert.equal(renderMood(probe, { now: Date.parse(ts), moment: { kind: 'chat', gapMs: 5 * 3_600_000 } }), '');
+  assert.equal(renderMood(probe, { now: Date.parse(ts), moment: { kind: 'alarm' } }), '');
 });
 
 test('a scheduled wake keeps the entire original notice and tools, injects dsh-world-cfc-mood once, and consumes pending thoughts', async t => {
@@ -36,7 +37,10 @@ test('a scheduled wake keeps the entire original notice and tools, injects dsh-w
   const summary = '我还记得傍晚看到的那朵云。';
   const createdAt = '2026-12-16T22:25:00+09:00';
   const recent = renderThoughts([{ createdAt, summary, memoryRefs: [], valence: .1, arousal: .2 }], () => true);
-  const alarmMood = renderMood(createCfcSdk().engine.probe(createdAt), { now: Date.parse(createdAt), moment: { kind: 'alarm' } });
+  assert.equal(
+    renderMood({ ...createCfcSdk().engine.probe(createdAt), valence: -.50, arousal: -.10 }, { now: Date.parse(createdAt), moment: { kind: 'alarm' } }),
+    '',
+  );
   const requests: GenerateOptions[] = [];
   const { ctx, root, cleanup, errors } = await hostFixture(t, async function* (request) {
     requests.push(request);
@@ -57,10 +61,9 @@ test('a scheduled wake keeps the entire original notice and tools, injects dsh-w
     prompt: { names: { companion: '鱼', partner: '我' } }, isHome: id => id === 'home',
     cfcHost: createLockedDshPrivateHost(ctx.llm, () => true),
     cfc: {
-      moodNotice: kind => {
-        const text = [pendingSummary, kind === 'alarm' ? alarmMood : undefined].filter(Boolean).join('\n\n');
-        if (!text) return;
-        return { text, ...(pendingSummary ? { consume: () => { pendingSummary = undefined; } } : {}) };
+      moodNotice: () => {
+        if (!pendingSummary) return;
+        return { text: pendingSummary, consume: () => { pendingSummary = undefined; } };
       },
     },
   });
@@ -76,25 +79,24 @@ test('a scheduled wake keeps the entire original notice and tools, injects dsh-w
   assert.deepEqual(original[0]!.content, content(notice));
   const injected = moods(requests[0]!);
   assert.equal(injected.length, 1);
-  assert.deepEqual(injected[0]!.content, content([recent, alarmMood].join('\n\n')));
+  assert.deepEqual(injected[0]!.content, content(recent!));
   const timeIdx = messages.findLastIndex(m => isTimeContextSource(m.source));
   assert.ok(messages.indexOf(original[0]!) < messages.indexOf(injected[0]!) && messages.indexOf(injected[0]!) < timeIdx,
     'dsh-world-cfc-mood sits after the alarm notice and before the time block');
-  assert.match(alarmMood, /【此刻心境】我/);
-  assert.doesNotMatch(alarmMood, /新消息|你/);
+  assert.doesNotMatch(recent!, /【醒来节律参考】|效价档位|【此刻心境】/);
   // Step 2 (tool follow-up) keeps the exact same mood block without duplicating it.
   assert.equal(moods(requests[1]!).length, 1);
   assert.equal(moods(requests[1]!)[0]!.id, injected[0]!.id);
-  // The next chat retires the alarm block even when there is nothing new to add.
+  // The next chat keeps the consumed alarm mood in place so the prefix cache holds, without adding or re-consuming it (#196).
   assert.equal(pendingSummary, undefined);
   agent.followup(native('早上好')); await agent.whenIdle();
   const chatReq = requests.at(-1)!;
-  assert.deepEqual(moods(chatReq), []);
-  assert.ok(!JSON.stringify(chatReq.messages).includes(summary), 'consumed thoughts are not repeated on the next turn');
-  assert.ok(!JSON.stringify(chatReq.messages).includes('【此刻心境】'));
+  assert.deepEqual(chatReq.messages.slice(0, requests[1]!.messages.length), requests[1]!.messages, 'previous prefix stays intact (#196)');
+  assert.equal(moods(chatReq).length, 1);
+  assert.equal(moods(chatReq)[0]!.id, injected[0]!.id);
   agent.followup(chat('qq:stranger', 'private')); await agent.whenIdle();
   assert.deepEqual(moods(requests.at(-1)!), []);
-  assert.deepEqual(errors, []);
+  assert.equal(errors.length, 0);
 });
 
 test('real temporary alarms and daily schedule wakes inject alarm mood without thoughts and preserve the full notice', async t => {
@@ -173,42 +175,36 @@ test('real temporary alarms and daily schedule wakes inject alarm mood without t
   await life.start(); timers.advance(0); await settle();
   const afterGreeting = requests.length;
 
-  // 1) Temporary alarm (planNext) without any prior thoughts: only 【此刻心境】 is injected as dsh-world-cfc-mood.
+  // 0) Calm fresh state inside deadzone: alarm wake injects zero redundant dsh-world-cfc-mood blocks.
+  assert.equal(cfc.moodNotice('alarm'), undefined);
+
+  // Seed a strong emotional event so both alarm wakes sit outside the deadzone and verify prefix-cache preservation.
+  const owner = cfc.start()!;
+  assert.equal(cfc.event(owner, { ts: '2026-12-16T09:55:00+09:00', type: 'partner_reply', pulse_v: -0.95, pulse_a: 0.85, expect_reply: 0.0 }), true);
+  assert.equal(cfc.event(owner, { ts: '2026-12-16T10:00:00+09:00', type: 'self_emotional_hook', pulse_v: -0.95, pulse_a: 0.85, expect_reply: 1.0 }), true);
+
+  // 1) Temporary alarm (planNext) without any prior thoughts: no numeric rhythm block is injected even under strong affect.
   life.planNext({ after_minutes: 5 }, '不早了，收拾一下准备睡');
   timers.advance(5 * 60_000); await settle();
   const planReq = requests[afterGreeting]!;
   const planOriginal = planReq.messages.find(m => m.source?.kind === 'dsh-world-life' && m.source.alarmWake);
-  const planMoods = moods(planReq);
   assert.ok(planOriginal, 'temporary alarm keeps its original life message');
-  assert.equal(planMoods.length, 1, 'temporary alarm injects dsh-world-cfc-mood even without recent thoughts');
-  const planBg = planMoods[0]!;
-  const planTime = planReq.messages.findLastIndex(m => isTimeContextSource(m.source));
-  assert.ok(planReq.messages.indexOf(planOriginal) < planReq.messages.indexOf(planBg) && planReq.messages.indexOf(planBg) < planTime,
-    'injected mood sits after the temporary alarm notice and before the time block');
+  assert.equal(moods(planReq).length, 0, 'temporary alarm without pending thoughts injects zero numeric rhythm blocks');
   const planOriginalText = planOriginal.content.map(b => b.type === 'text' ? b.text : '').join('');
-  const planBgText = planBg.content.map(b => b.type === 'text' ? b.text : '').join('');
   assert.match(planOriginalText, /【我的时间】/);
   assert.match(planOriginalText, /上次留的念头：「不早了，收拾一下准备睡」。/);
   assert.ok(planOriginalText.includes(partnerFactText));
-  assert.match(planBgText, /^【此刻心境】我现在/);
-  assert.match(planBgText, /这是我醒来时的感受，我不必为此专门发消息。/);
-  assert.doesNotMatch(planBgText, /【最近的念头】/);
   assert.equal(cfc.moodNotice('chat'), undefined);
 
-  // 2) Daily schedule wake (planDay) retires the previous dsh-world-cfc-mood and injects a fresh one.
+  // 2) Daily schedule wake (planDay) also keeps the prior history intact without injecting numeric rhythm blocks.
   const beforeDay = requests.length;
   life.planDay([{ at: '12:00', note: '午间看会儿书' }]);
   timers.advance(115 * 60_000); await settle();
   const dayReq = requests[beforeDay]!;
   const dayOriginal = dayReq.messages.findLast(m => m.source?.kind === 'dsh-world-life' && m.source.alarmWake);
-  const dayMoods = moods(dayReq);
   assert.ok(dayOriginal, 'daily schedule wake keeps its original life message');
-  assert.equal(dayMoods.length, 1, 'daily schedule wake retires previous mood and injects one fresh dsh-world-cfc-mood');
-  const dayBg = dayMoods[0]!;
-  assert.notEqual(dayBg.id, planBg.id);
-  const dayTime = dayReq.messages.findLastIndex(m => isTimeContextSource(m.source));
-  assert.ok(dayReq.messages.indexOf(dayOriginal) < dayReq.messages.indexOf(dayBg) && dayReq.messages.indexOf(dayBg) < dayTime,
-    'injected mood sits after the daily schedule notice and before the time block');
+  assert.deepEqual(dayReq.messages.slice(0, planReq.messages.length), planReq.messages, 'prior history stays intact for prefix cache (#196)');
+  assert.equal(moods(dayReq).length, 0, 'daily schedule wake without pending thoughts injects zero numeric rhythm blocks');
   const dayOriginalText = dayOriginal.content.map(b => b.type === 'text' ? b.text : '').join('');
   assert.match(dayOriginalText, /上次留的念头：「午间看会儿书」。/);
   assert.ok(dayOriginalText.includes(partnerFactText));
@@ -220,7 +216,7 @@ const chat = (speakerId: string, conversationType: 'private' | 'group') => creat
   content: content('你好'),
 });
 
-test('a pending thought precedes the partner, is consumed once and retires after the tool turn', async t => {
+test('a pending thought precedes the partner, is consumed once and stays appended for prefix cache (#196)', async t => {
   const requests: GenerateOptions[] = [];
   const { ctx, root, cleanup, errors } = await hostFixture(t, async function* (request) {
     requests.push(request);
@@ -253,7 +249,10 @@ test('a pending thought precedes the partner, is consumed once and retires after
   const firstTimeIdx = first!.messages.findLastIndex(message => isTimeContextSource(message.source));
   assert.ok(firstMoodIdx >= 0 && firstMoodIdx < firstUserIdx && firstUserIdx < firstTimeIdx, 'the partner speaks after the private background');
   agent.followup(native('是邻居家的猫，我只是帮忙找。')); await agent.whenIdle();
-  assert.deepEqual(moods(requests.at(-1)!), []);
+  const nextReq = requests.at(-1)!;
+  assert.deepEqual(nextReq.messages.slice(0, second!.messages.length), second!.messages, 'prior mood stays intact for prefix cache (#196)');
+  assert.equal(moods(nextReq).length, 1);
+  assert.equal(moods(nextReq)[0]!.id, moods(first!)[0]!.id);
   assert.equal(consumed, 1);
   assert.deepEqual(errors, []);
 });
@@ -281,6 +280,13 @@ test('the CfC model context is restricted to the home and verified private partn
   ] as const) {
     agent.followup(message); await agent.whenIdle();
     assert.equal(moods(requests.at(-1)!).length, Number(expected));
+    if (agent === home && message.source.kind === 'user' && 'identity' in message.source && message.source.identity.conversationType === 'group') {
+      const retirements = home.session.snapshotEvents().flatMap(event => event.type === 'system/message' && event.data.message.content.length === 0 ? [event.data.message] : []);
+      assert.ok(retirements.length >= 1, 'crossing from private into group retires the private mood');
+      for (const node of retirements) {
+        assert.deepEqual((node.source as { sections?: unknown }).sections, [], 'retiring a user notice must carry sections: [] so DSH 0.3 does not rebuild the system prompt (#168)');
+      }
+    }
   }
   assert.deepEqual(errors, []);
 });

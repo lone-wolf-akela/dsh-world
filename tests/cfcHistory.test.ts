@@ -15,7 +15,6 @@ const stubActions: ConsoleActions = {
   restoreCompactionPreset: async () => {},
   prompts: () => ({ persona: { 名字: '', 我是谁: '', 性格: '', 说话方式: '', 愿景: '', 补充: '' }, selfMaxChars: 5000, wikiCatalogMaxChars: 3000, worldPrompt: { text: '', custom: false } }),
   savePersona: () => {},
-  saveWorldPrompt: () => {},
   setSelfMaxChars: n => n,
   setWikiCatalogMaxChars: n => n,
   setTurnPrompt: t => t,

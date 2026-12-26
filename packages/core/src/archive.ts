@@ -3,8 +3,8 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm';
 import { assistantInterrupted } from './assistantStream.ts';
 import { isAppendSurfaceEvent, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session';
 import type { ArchiveScope, ConversationRecord } from './types.ts';
-import { identityPrefix, legacyIdentityPrefix, speakerIdentity } from './channelIdentity.ts';
-import { replyMessages, replyText } from './channelDelivery.ts';
+import { IDENTITY_HEADER_LINE, identityPrefix, legacyIdentityPrefix, speakerIdentity } from './channelIdentity.ts';
+import { channelOutgoingMessages, formatChannelOutgoing, replyMessages, replyText } from './channelDelivery.ts';
 
 export const conversationRecordId = (worldId: string, sessionId: string, messageId: string) =>
   createHash('sha256').update(JSON.stringify([worldId, sessionId, messageId])).digest('hex');
@@ -47,15 +47,26 @@ export function extractConversationRecords(event: SessionEvent, scope: ArchiveSc
   if (!isAppendSurfaceEvent(event)) return [];
   if (event.type === 'assistant/message' && scope.reviewOnlyTurn) return [];
   const message = event.type === 'user/message' ? event.data : event.data.message;
-  const outgoing = event.type === 'user/message' && event.data.source.kind === 'dsh-world-wechat-outgoing' ? event.data.source : undefined;
+  const channelOutgoing = event.type === 'user/message' && event.data.source.kind === 'dsh-world-channel-outgoing' ? event.data.source : undefined;
+  const legacyWechatOutgoing = event.type === 'user/message' && event.data.source.kind === 'dsh-world-wechat-outgoing' ? event.data.source : undefined;
+  const outgoing = channelOutgoing ?? legacyWechatOutgoing;
   if (outgoing && outgoing.worldId !== scope.worldId) return [];
   if (event.type === 'user/message' && message.source.kind !== 'user' && !outgoing) return [];
   const identity = event.type === 'user/message' && 'identity' in message.source ? speakerIdentity(message.source.identity) : undefined;
-  const sentMessages = outgoing ? replyMessages(outgoing.messages) : undefined;
-  if (outgoing && (identity?.channel !== 'wechat' || identity.speakerId !== `wechat:${identity.accountId}`)) throw new Error('Invalid WeChat outgoing identity');
+  const sentMessages = channelOutgoing ? channelOutgoingMessages(channelOutgoing.messages) : legacyWechatOutgoing ? replyMessages(legacyWechatOutgoing.messages) : undefined;
+  if (legacyWechatOutgoing && (identity?.channel !== 'wechat' || identity.speakerId !== `wechat:${identity.accountId}`)) throw new Error('Invalid WeChat outgoing identity');
+  if (channelOutgoing && !identity) throw new Error('Invalid channel outgoing identity');
   const visible = visibleText(message.content);
-  const prefix = identity && [identityPrefix(identity), legacyIdentityPrefix(identity)].find(prefix => visible.startsWith(prefix));
-  const content = outgoing ? `微信待发送给 ${identity!.conversationId}（已生成，发送尚未确认）：\n${replyText(sentMessages!)}` : prefix ? visible.slice(prefix.length) : visible;
+  const prefix = identity && [identityPrefix(identity, scope.channels), legacyIdentityPrefix(identity)].find(prefix => visible.startsWith(prefix));
+  const newline = !prefix && identity ? visible.indexOf('\n') : -1;
+  // Also strip headers written by a bundle with a different channel label map (e.g. standalone core reading an existing archive).
+  const headerLen = prefix ? prefix.length
+    : newline !== -1 && IDENTITY_HEADER_LINE.test(visible.slice(0, newline)) ? newline + 1 : 0;
+  const content = channelOutgoing
+    ? formatChannelOutgoing(identity!, sentMessages!, channelOutgoing.delivery, scope.channels)
+    : legacyWechatOutgoing
+      ? `微信待发送给 ${identity!.conversationId}（已生成，发送尚未确认）：\n${replyText(sentMessages!)}`
+      : headerLen ? visible.slice(headerLen) : visible;
   if (!content.trim()) return [];
   const turn = event.type === 'assistant/message' ? event.data.turn : scope.turn;
   if (!Number.isSafeInteger(turn) || turn < 1) throw new Error(`dsh-world: no host turn for ${header.id}/${event.seq}`);
@@ -64,7 +75,8 @@ export function extractConversationRecords(event: SessionEvent, scope: ArchiveSc
     ...conversationMessageRef(scope.worldId, header.id, event),
     sourceSessionId: header.id, turnId: conversationTurnId(header.id, turn),
     role: event.type === 'user/message' && !outgoing ? 'user' : 'assistant', content, ...identity,
-    ...(sentMessages ? { wechatDelivery: { status: 'pending' as const, confirmed: 0, total: sentMessages.length } } : {}),
+    ...(legacyWechatOutgoing && sentMessages ? { wechatDelivery: { status: 'pending' as const, confirmed: 0, total: sentMessages.length } } : {}),
+    ...(channelOutgoing?.delivery ? { delivery: channelOutgoing.delivery } : {}),
     status: event.type === 'assistant/message' && assistantInterrupted(event.data) ? 'interrupted' : 'complete',
   }];
 }
