@@ -30,11 +30,11 @@ test('a world alarm.md replaces sections one by one; an unreadable one falls bac
   await writeFile(file, '## 闹钟响了\n叮！{{time}} 到啦{{#note}}：{{note}}{{/note}}\n## 结尾提醒\n');
   const own = readAlarmMessages(file);
   assert.equal(wakeText(plan, now, 'Asia/Seoul', '09:00', own), '【我的时间】叮！2026-10-23T21:00:00+09:00 到啦：看完那集', 'an empty tail section drops the tail');
-  assert.match(wakeText({ ...plan, source: 'fallback', note: '' }, now, 'UTC', '09:00', own), /^【我的时间】周五 12:00\n早上了，新的一天。我上次没说接下来做什么，就按平常的时间起来。$/, 'sections it leaves out keep the shipped wording');
+  assert.match(wakeText({ ...plan, source: 'fallback', note: '' }, now, 'UTC', '09:00', own), /^【我的时间】周五 12:00\n早安。新的一天开始了——上次没有另留安排，就按平时的时间自然醒来。$/, 'sections it leaves out keep the shipped wording');
   await rm(file); await mkdir(file);
   const broken = readAlarmMessages(file);
   assert.match(broken.error!, /闹钟模板 .* 读不了，先用默认的/);
-  assert.match(wakeText(plan, now, 'UTC', '09:00', broken), /^【我的时间】周五 12:00\n上次留的念头：「看完那集」。$/);
+  assert.match(wakeText(plan, now, 'UTC', '09:00', broken), /^【我的时间】周五 12:00\n上次留给.*自己的念头：「看完那集」。$/);
 });
 test('templates can use her names, and her note is never read as a template', async t => {
   const file = join(await tempDir(t), 'alarm.md');
@@ -63,8 +63,8 @@ test('check_alarm and cancel_alarm are offered when the host can answer them, wi
 test('the alarm tools explain in English how to wake for yourself, even after a minute or two', () => {
   const descriptions = alarmDescriptions(readAlarmMessages(undefined), { fallbackWakeTime: '07:30' });
   assert.doesNotMatch(descriptions.plan, /\p{Script=Han}/u);
-  assert.match(descriptions.plan, /your own next wake time[^\n]*brief note[^\n]*replaces[^\n]*Speaking about a time/);
-  assert.match(descriptions.plan, /either at[^\n]*timezone offset[^\n]*after_minutes[^\n]*at least 1 minute[^\n]*one or two minutes/i);
-  assert.equal(descriptions.check, 'Check the currently scheduled life-line reminder and remaining time (does not include host schedule_create tasks).');
+  assert.match(descriptions.plan, /next wake time[^\n]*brief note[^\n]*replaces[^\n]*Speaking about a time/);
+  assert.match(descriptions.plan, /either at[^\n]*timezone offset[^\n]*after_minutes[^\n]*at least 1 minute/i);
+  assert.equal(descriptions.check, 'Check the currently scheduled reminder and remaining time.');
   assert.equal(descriptions.cancel, 'Cancel the current temporary reminder. Any remaining plan_day nodes still ring; otherwise wake at the morning fallback (07:30).');
 });

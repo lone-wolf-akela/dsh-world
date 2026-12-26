@@ -581,7 +581,7 @@ test('works as installed: with no config the standard preset gets the shipped wo
   const plugin = ctx.plugin(worldPlugin, {}); cleanup.push(() => plugin.dispose()); await plugin.await();
   const standard = await ctx.agents.create({ sessionId: SessionId('installed'), meta: { agentPreset: 'standard' }, agentOptions: { provider: 'test', model: 'test' } });
   standard.agent.followup(user('第一次见面')); await standard.agent.whenIdle();
-  assert.match(systemOf(requests[0]!), /我不是助手，也不是工具，是一个活在自己世界里的数字生命。[\s\S]*## 我\n\n我眼中的自己写在 [^\n]*worlds[\\/]default[\\/]room[\\/]我\.md/);
+  assert.match(systemOf(requests[0]!), /是专属于TA的女仆机器人[\s\S]*## 关于现在的TA\n\nTA眼中的自己写在 [^\n]*worlds[\\/]default[\\/]room[\\/]我\.md/);
   await plugin.dispose();
   const archive = createArchiveStore({ worldId: 'default', agentPreset: 'standard', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, root });
   const records = await archive.readPage({ limit: 10 }).then(page => page.records).finally(() => archive.close());
@@ -593,8 +593,9 @@ test('works as installed: with no config the standard preset gets the shipped wo
   const named = ctx.plugin(worldPlugin, { companionName: '小鱼' }); cleanup.push(() => named.dispose()); await named.await();
   const second = await ctx.agents.create({ sessionId: SessionId('installed-2'), meta: { agentPreset: 'standard' }, agentOptions: { provider: 'test', model: 'test' } });
   second.agent.followup(user('又见面了')); await second.agent.whenIdle();
-  assert.match(systemOf(requests.at(-1)!), /我自己的开头，小鱼。/);
-  assert.equal(await readFile(legacyPromptFile, 'utf8'), legacyContent, 'custom world-prompt.md stays untouched on disk');
+  assert.match(systemOf(requests.at(-1)!), /小鱼是专属于TA的女仆机器人/);
+  assert.ok(!systemOf(requests.at(-1)!).includes('我自己的开头'));
+  assert.equal(await readFile(legacyPromptFile, 'utf8'), legacyContent, 'legacy world-prompt.md stays untouched on disk');
   assert.equal(errors.length, 0);
 });
 test('the configured self character limit caps the request and renders into the shipped world prompt', async t => {
@@ -879,7 +880,7 @@ test('the console applies saved settings without compacting, and compacts only o
   home.followup(user('after applying settings')); await home.whenIdle();
   const after = requests.at(-1)!;
   const system = after.messages.filter(message => message.role === 'system').flatMap(message => message.content).filter(block => block.type === 'text').map(block => block.text).join('\n');
-  assert.match(system, /NEW_PERSONA[\s\S]*NEW_SELF[\s\S]*每次最多读前 8 字[\s\S]*我的家在「鲸鲸的家」/);
+  assert.match(system, /NEW_PERSONA[\s\S]*NEW_SELF[\s\S]*每次最多读前 8 字[\s\S]*鲸鲸的家在「鲸鲸的家」/);
   assert.doesNotMatch(system, /OLD_PERSONA|_EXTRA/);
   assert.match(textOf(after), /busy turn/, 'applying leaves the conversation in place');
   assert.match(textOf(after), /NEW_NOTE/, 'applying rebuilds the recent memory block');

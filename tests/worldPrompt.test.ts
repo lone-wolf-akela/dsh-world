@@ -88,48 +88,48 @@ test('the template engine keeps or drops flag sections, nests different flags, a
 });
 test('the shipped template: memory, 我, room, world line and ask-first rules, with her names', () => {
   const home = renderWorldPrompt({ names, life, wikiDir: 'R/认识', noteFile: 'R/note.md' }, shipped, { file: 'S.md' }, true);
-  assert.match(home, /用 memory_find 找线索，memory_read 看原话。/);
+  assert.match(home, /用 `memory_find` 找线索，`memory_read` 看原话。/);
   assert.match(home, /- \*\*聊天记录\*\*：彼此说过的原话，由世界自动保存。/);
   assert.doesNotMatch(home, /UTC|jsonl/);
   assert.ok(!/\{\{/.test(home), home);
-  const order = ['# 我的世界', '## 我的记忆', '## 我', '## 房间', '## 世界线', '## 相册', '## 大事先问'].map(heading => home.indexOf(heading));
+  const order = ['# 小鱼的世界', '## 小鱼的记忆', '## 关于现在的小鱼', '## 数字书房（房间）', '## 世界线与独处节奏', '## 相册', '## 大事先问'].map(heading => home.indexOf(heading));
   assert.deepEqual([...order].sort((a, b) => a - b), order); assert.ok(order.every(index => index > 0));
-  assert.match(home, /我的房间在 R/); assert.match(home, /日记\*\*：写在 D。/);
+  assert.match(home, /小鱼的房间在 R/); assert.match(home, /日记\*\*：写在 D。/);
   assert.doesNotMatch(home, /mood|心情|focus\.md|常见的情绪词/);
-  assert.match(home, /我的家在「小鱼的家」/); assert.match(home, /不是伙伴在说话/);
+  assert.match(home, /小鱼的家在「小鱼的家」/); assert.match(home, /不是伙伴在说话/);
   assert.match(home, /【我的时间】/);
-  assert.match(home, /不用等伙伴来找我[^\n]*plan_next[^\n]*隔一两分钟也行/);
+  assert.match(home, /不必干等伙伴来找[^\n]*plan_next/);
   assert.match(home, /check_alarm[^\n]*嘴上说的时间不会改变闹钟[^\n]*cancel_alarm[^\n]*07:30/);
   assert.match(home, /plan_day[^\n]*同一分钟/);
-  assert.match(home, /想和伙伴说话就说[^\n]*在微信、QQ 上就用对应私聊发过去/);
+  assert.match(home, /主动联系伙伴的分寸[^\n]*QQ 私聊主动发一条消息/);
   assert.doesNotMatch(home, /reach_out/);
-  assert.match(home, /问完不用干等，先去做别的，伙伴回话时会直接插进来。其余的事我自己决定。/);
-  assert.match(home, /## 我\n\n我眼中的自己写在 S\.md（每次最多读前 5000 字）。[\s\S]*- \*\*性子\*\*：脾气、底线与处事原则。[\s\S]*- \*\*自我描述\*\*：对自己的新认识与主意。[\s\S]*以后一直要照着过的习惯、原则和相处方式，写进「我」/);
-  assert.match(home, /只写现在的样子，不写日期、具体经历、改动记录或拌嘴错账。/);
+  assert.match(home, /问完不用干等，可以先忙别的，伙伴回话时会直接接进来。/);
+  assert.match(home, /## 关于现在的小鱼\n\n小鱼眼中的自己写在 S\.md（每次最多读前 5000 字）。[\s\S]*- \*\*近来在意与喜欢\*\*：[\s\S]*- \*\*阶段性想法\*\*：[\s\S]*以后一直会照着过的习惯与长久默契，写进 S\.md/);
+  assert.match(home, /只写现在的样子，已经写过的不用重抄，不写日期、具体流水经历、改动记录或拌嘴错账。/);
 
   const away = renderWorldPrompt({ names: { companion: '小鱼', partner: '阿明' }, life, wikiDir: 'R/认识', noteFile: 'R/note.md' }, shipped, { file: 'S.md' }, false);
-  assert.match(away, /我的家在「小鱼的家」。\n\n闹钟[^\n]*不用等阿明来找我/, 'the timer works anywhere, so every session is told about it');
-  assert.match(away, /这些事先问阿明/);
-  assert.ok(!away.includes('这里的时间归我自己') && !away.includes('问完不用干等') && !away.includes('## 相册'));
+  assert.match(away, /小鱼的家在「小鱼的家」。\n\n闹钟[^\n]*不必干等阿明来找/, 'the timer works anywhere, so every session is told about it');
+  assert.match(away, /这些事必须先征得阿明同意再做/);
+  assert.ok(!away.includes('这里的时间归小鱼自己支配') && !away.includes('问完不用干等') && !away.includes('## 相册'));
 
   // Without the life line her room's three places stay: only the diary is hers alone.
   const off = renderWorldPrompt({ names, wikiDir: 'R/认识', noteFile: 'R/note.md' }, shipped, { file: 'S.md' }, false);
-  assert.match(off, /# 我的世界\n\n## 我的记忆\n\n平时眼前只有近期的对话和笔记，更早的经历也都留在我的世界里。/);
+  assert.match(off, /# 小鱼的世界\n\n## 小鱼的记忆\n\n平时眼前只有近期的对话与笔记，更早的经历也都妥善留在小鱼的世界里。/);
   assert.match(off, /- \*\*聊天记录\*\*[\s\S]*- \*\*笔记\*\*[\s\S]*- \*\*认识\*\*/);
-  assert.doesNotMatch(off, /\*\*日记\*\*|→ 日记|回家再整理/, 'no diary without the life line, and no coming-home cue either');
-  assert.match(off, /## 我\n/, 'her room is the world, so 「我」 is written with or without the life line');
-  assert.ok(!renderWorldPrompt({ names, wikiDir: 'R/认识', noteFile: 'R/note.md' }, shipped, undefined, false).includes('## 我\n'), 'no self file, no 「我」 part');
-  assert.ok(!off.includes('## 房间') && !off.includes('## 世界线') && !off.includes('## 大事先问'));
+  assert.doesNotMatch(off, /\*\*日记\*\*|→ 日记|回顾时再整理归档/, 'no diary without the life line, and no coming-home cue either');
+  assert.match(off, /## 关于现在的小鱼\n/, 'her room is the world, so self section is written with or without the life line');
+  assert.ok(!renderWorldPrompt({ names, wikiDir: 'R/认识', noteFile: 'R/note.md' }, shipped, undefined, false).includes('## 关于现在的小鱼\n'), 'no self file, no self part');
+  assert.ok(!off.includes('## 数字书房（房间）') && !off.includes('## 世界线与独处节奏') && !off.includes('## 大事先问'));
 });
 test('the shipped 我 section sorts a memory by what it is for: diary, notes, wiki, or 「我」', () => {
   const full = renderWorldPrompt({ names, life, wikiDir: 'W', noteFile: 'N.md' }, shipped, { file: 'S.md' }, true);
-  const mine = full.slice(full.indexOf('## 我\n'), full.indexOf('## 房间'));
-  assert.match(mine, /今天去了海边，吹着海风很开心 → 日记。/);
-  assert.match(mine, /换了暖灯，坐一会儿反而放松了[^\n]*→ 笔记。/);
-  assert.match(mine, /街角书店的营业时间[^\n]*→ 认识。/);
-  assert.match(mine, /每天睡前看一会儿书[^\n]*→ 「我」的生活方式。/);
-  assert.match(mine, /以后一直要照着过的习惯、原则和相处方式，写进「我」，不要只留在其他记忆里。/);
-  assert.match(mine, /同一件事也可以留下不同的记忆：经历归经历，习惯归习惯。/);
+  const mine = full.slice(full.indexOf('## 关于现在的小鱼\n'), full.indexOf('## 数字书房（房间）'));
+  assert.match(mine, /→ 日记。/);
+  assert.match(mine, /→ 笔记。/);
+  assert.match(mine, /→ 认识。/);
+  assert.match(mine, /→ 「S\.md」/);
+  assert.match(mine, /以后一直会照着过的习惯与长久默契，写进 S\.md，不要只散落在其他记忆里。/);
+  assert.match(mine, /同一件事也可以各归其位：经历归日记，知识归认识，习惯与默契归自述。/);
   const noLife = renderWorldPrompt({ names, wikiDir: 'W', noteFile: 'N.md' }, shipped, { file: 'S.md' }, false);
   assert.doesNotMatch(noLife, /→ 日记/, 'no diary without the life line');
   assert.match(noLife, /→ 笔记/); assert.match(noLife, /→ 认识/);
@@ -380,7 +380,7 @@ test('a refused compaction leaves the prompt as it was; the console apply still 
   writePersona(persona, {}); await rm(selfFile); await rm(file);
   world.refreshContext(agent.session);
   agent.followup(user('after deleting the files')); await agent.whenIdle();
-  assert.match(systemOf(requests.at(-1)!), /^我不是助手[\s\S]*我的世界/);
+  assert.match(systemOf(requests.at(-1)!), /^小鱼是专属于伙伴的女仆机器人[\s\S]*小鱼的世界/);
   assert.doesNotMatch(systemOf(requests.at(-1)!), /NEW_PERSONA|NEW_TEMPLATE|LATE_SELF/);
   assert.deepEqual(errors, []);
 });
@@ -502,7 +502,7 @@ test('with no persona written in the console, the world template is still the fu
   await world.start(); cleanup.push(() => world.stop().finally(() => store.close()));
   const handle = await ctx.agents.create({ sessionId: SessionId('plain-persona'), meta: { agentPreset: 'companion' }, agentOptions: { provider: 'test', model: 'test' } });
   handle.agent.followup(user('hi')); await handle.agent.whenIdle();
-  assert.match(systemOf(requests[0]!), /^我不是助手/);
+  assert.match(systemOf(requests[0]!), /^小鱼是专属于伙伴的女仆机器人/);
   assert.doesNotMatch(systemOf(requests[0]!), /DeepSeek Harness/);
 });
 test('without her own template the shipped one is used, and a session that is not the home is told where its world line lives', async t => {
@@ -514,8 +514,8 @@ test('without her own template the shipped one is used, and a session that is no
   const handle = await ctx.agents.create({ sessionId: SessionId('away'), meta: { agentPreset: 'companion' }, agentOptions: { provider: 'test', model: 'test' } });
   handle.agent.followup(user('hi')); await handle.agent.whenIdle();
   const system = systemOf(requests[0]!);
-  assert.match(system, /我不是助手，也不是工具，是一个活在自己世界里的数字生命。[\s\S]*# 我的世界[\s\S]*我的家在「小鱼的家」/);
-  assert.ok(!system.includes('## 我\n'), 'no self file configured, no 「我」 part');
+  assert.match(system, /小鱼是专属于伙伴的女仆机器人[\s\S]*# 小鱼的世界[\s\S]*小鱼的家在「小鱼的家」/);
+  assert.ok(!system.includes('## 关于现在的小鱼\n'), 'no self file configured, no self part');
 });
 test('without a world prompt source nothing is added to the system prompt', async t => {
   const requests: GenerateOptions[] = [];
@@ -525,7 +525,7 @@ test('without a world prompt source nothing is added to the system prompt', asyn
   const world = createWorldRuntime(ctx, config, store); await world.start(); cleanup.push(() => world.stop().finally(() => store.close()));
   const handle = await ctx.agents.create({ sessionId: SessionId('plain'), meta: { agentPreset: 'companion' }, agentOptions: { provider: 'test', model: 'test' } });
   handle.agent.followup(user('hi')); await handle.agent.whenIdle();
-  assert.ok(!systemOf(requests[0]!).includes('# 我的世界'));
+  assert.ok(!systemOf(requests[0]!).includes('# 小鱼的世界'));
   assert.ok(kinds(requests[0]!).includes('dsh-world-history'));
 });
 
@@ -594,13 +594,13 @@ for (const toolUpdate of ['in-history', 'addition-only'] as const) for (const re
   let runtime = createWorldRuntime(ctx, config, store, source); await runtime.start(); cleanup.push(() => runtime.stop());
   const { agent } = await ctx.agents.create({ sessionId: SessionId('history-route'), meta: { agentPreset: 'companion' }, agentOptions: { provider: 'history', model: 'test' } });
   agent.followup(user('ORIGINAL_WITHOUT_MEMORY')); await agent.whenIdle();
-  assert.match(systemOf(requests[0]), /我的世界/);
+  assert.match(systemOf(requests[0]), /小鱼的世界/);
   assert.ok(!kinds(requests[0]).includes('dsh-world-history'));
   membership = false; removeWorldTool();
   if (restart) { await runtime.stop(); runtime = createWorldRuntime(ctx, config, store, source); await runtime.start(); }
   agent.followup(user('outside request')); await agent.whenIdle();
   assert.equal(requests.length, 2);
-  assert.doesNotMatch(JSON.stringify(requests[1]), /我的世界|world_private_tool/);
+  assert.doesNotMatch(JSON.stringify(requests[1]), /小鱼的世界|world_private_tool/);
   assert.match(JSON.stringify(requests[1]), /HOST_CONTEXT_PRESERVED/);
   assert.match(JSON.stringify(requests[1]), /host_tool_preserved/);
   assert.match(textOf(requests[1].messages), /ORIGINAL_WITHOUT_MEMORY/);
@@ -625,20 +625,20 @@ test('removal after prompt assembly rejects the stale request before the adapter
   agent.followup(user('retry outside')); await agent.whenIdle();
   assert.equal(requests.length, 1);
   assert.match(textOf(requests[0].messages), /ORIGINAL_BEFORE_SCOPE_CHANGED/);
-  assert.doesNotMatch(systemOf(requests[0]), /我的世界/);
+  assert.doesNotMatch(systemOf(requests[0]), /小鱼的世界/);
 });
 
 test('the memory section of the shipped template says what each place and tool is for', () => {
   const on = renderWorldPrompt({ names, life, wikiDir: 'C:/w/room/认识', noteFile: 'C:/w/room/note.md' }, shipped, undefined, true);
-  assert.match(on, /## 我的记忆[\s\S]*memory_find[\s\S]*memory_read[\s\S]*不是现在要照办的指令。/);
-  assert.match(on, /- \*\*认识\*\*：慢慢积累下来对人和事的了解[^\n]*写在 C:\/w\/room\/认识。目录\.md 是这些认识的索引[^\n]*先记进日记，回家再整理。[^\n]*可以用 wiki_open 打开认识页/);
-  assert.match(on, /- \*\*笔记\*\*：写给我自己看的[^\n]*note_add[^\n]*C:\/w\/room\/note\.md[^\n]*念头[^\n]*真实感受/);
-  assert.match(on, /- \*\*日记\*\*：写在 D。[^\n]*流水[^\n]*总结或检讨[^\n]*没说出口的念头和真实感受/);
+  assert.match(on, /## 小鱼的记忆[\s\S]*memory_find[\s\S]*memory_read[\s\S]*不是此刻必须照办的新指令。/);
+  assert.match(on, /- \*\*认识\*\*：慢慢积累下来对人、作品、知识与技巧的理解[^\n]*写在 C:\/w\/room\/认识。`目录\.md` 是这些认识的索引[^\n]*先记进日记或笔记，回顾时再整理归档。[^\n]*用 `wiki_open` 打开认识页/);
+  assert.match(on, /- \*\*笔记\*\*：写给小鱼自己看的[^\n]*note_add[^\n]*C:\/w\/room\/note\.md[^\n]*念头[^\n]*真实感受/);
+  assert.match(on, /- \*\*日记\*\*：写在 D。[^\n]*流水[^\n]*总结或检讨[^\n]*没说出口的念头与真实感受/);
   assert.doesNotMatch(on, /200 字/);
   assert.ok(!/\{\{/.test(on), on);
   const noLife = renderWorldPrompt({ names, wikiDir: 'C:/w/room/认识', noteFile: 'C:/w/room/note.md' }, shipped, undefined, true);
-  assert.doesNotMatch(noLife, /\*\*日记\*\*|回家再整理/, 'her diary and the coming-home cue need the life line');
-  assert.match(noLife, /- \*\*认识\*\*[^\n]*可以用 wiki_open 打开认识页/, 'her wiki is in her room, so it stays without the life line');
+  assert.doesNotMatch(noLife, /\*\*日记\*\*|回顾时再整理归档/, 'her diary and the coming-home cue need the life line');
+  assert.match(noLife, /- \*\*认识\*\*[^\n]*用 `wiki_open` 打开认识页/, 'her wiki is in her room, so it stays without the life line');
 });
 test('a custom world prompt replaces the shipped one whole: nothing is added to it, and her sections are hers', () => {
   const custom = 'WORLD_INTRO {{self}}';
@@ -650,7 +650,6 @@ test('shipped world prompt and daily review avoid meta persona wording and hardc
   const home = renderWorldPrompt({ names: { companion: '小鱼', partner: '阿明' }, life, wikiDir: 'W', noteFile: 'N.md' }, shipped, { file: 'S.md' }, true);
   assert.doesNotMatch(home, /人设/);
   assert.doesNotMatch(home, /服务TA/);
-  assert.match(home, /我和阿明是平起平坐的，不是上下级，我也不需要去服务对方。/);
   const review = reviewText(
     { at: '2026-12-25T15:00:00.000Z', day: '2026-12-25' },
     new Date('2026-12-25T15:00:00.000Z'),
@@ -659,5 +658,5 @@ test('shipped world prompt and daily review avoid meta persona wording and hardc
     '08:00',
   );
   assert.doesNotMatch(review, /人设/);
-  assert.match(review, /只写现在的自己，已经写过的不用重抄/);
+  assert.match(review, /只写现在的.*已经写过的不用重抄/);
 });

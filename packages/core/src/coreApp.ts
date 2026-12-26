@@ -53,7 +53,7 @@ import type { WorldConfig } from './types.ts';
 import { DEFAULT_WIKI_CATALOG_MAX_CHARS, WIKI_FOLDER } from './wiki.ts';
 import { createWorkspacePermissions } from './workspacePermissions.ts';
 import { addWorldEntry } from './worldAdd.ts';
-import { DEFAULT_PARTNER_NAME, DEFAULT_TEMPLATE_FILE, readTemplate, worldNames, type WorldNames } from './worldPrompt.ts';
+import { DEFAULT_PARTNER_NAME, DEFAULT_TEMPLATE_FILE, worldNames, type WorldNames } from './worldPrompt.ts';
 import { validWorldId, worldListRoute, worldPath, type SelectedWorldStore } from './worldRoutes.ts';
 import { createWorldSwitch } from './worldSwitch.ts';
 
@@ -347,7 +347,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
   const noteFile = join(roomDir, NOTE_FILE);
   const notes = createNotes({ file: noteFile, timeZone: config.timeZone, retire: lines => store.retireNotes(lines) });
   const recallTriggers = createRecallTriggers(join(worldDir, 'memory-triggers.json'), () => invalidateConsole?.());
-  const options: LifeOptions = { worldDir, roomDir, diaryDir: config.diaryDir || join(worldDir, 'diary'), wikiDir, noteFile, selfFile, alarmFile: legacyAlarmFile, schedule: () => ({ review: power.reviewTime(), wake: power.wakeTime() }), timeZone: config.timeZone };
+  const options: LifeOptions = { worldDir, roomDir, diaryDir: config.diaryDir || join(worldDir, 'diary'), wikiDir, noteFile, selfFile, schedule: () => ({ review: power.reviewTime(), wake: power.wakeTime() }), timeZone: config.timeZone };
   const names = () => worldNames({ ...config, companionName: readPersona(personaFile).名字 || config.companionName });
   const lifeStore = (() => {
     if (!config.life) return undefined;
@@ -520,7 +520,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
   async function startMemory(skipPausedHistory = false): Promise<void> {
     if (memory || disposed) return;
     try {
-      const prompt = { file: legacyWorldPromptFile, persona: personaFile, conversationsDir: join(worldDir, 'conversations'), names: names(), memoryTools: true, wikiDir, noteFile, ...(config.life ? { life: options } : {}) };
+      const prompt = { persona: personaFile, conversationsDir: join(worldDir, 'conversations'), names: names(), memoryTools: true, wikiDir, noteFile, ...(config.life ? { life: options } : {}) };
       memory = createWorldRuntime(ctx, { ...memoryConfig, selfFile }, store, {
         prompt, promptAssemblies: worlds.promptAssemblies, names, isHome: id => isHome(id),
         alarmState: () => alarmState(), archiveSession, inWorkspace,
@@ -943,9 +943,9 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
         selfMaxChars: power.selfMaxChars(),
         wikiCatalogMaxChars: power.wikiCatalogMaxChars(),
         worldPrompt: {
-          text: existsSync(legacyWorldPromptFile) ? readTemplate(legacyWorldPromptFile).text : readFileSync(DEFAULT_TEMPLATE_FILE, 'utf8'),
-          custom: existsSync(legacyWorldPromptFile),
-          managed: !existsSync(legacyWorldPromptFile),
+          text: readFileSync(DEFAULT_TEMPLATE_FILE, 'utf8'),
+          custom: false,
+          managed: true,
           legacyFiles: [
             ...(existsSync(legacyWorldPromptFile) ? [legacyWorldPromptFile] : []),
             ...(existsSync(legacyAlarmFile) ? [legacyAlarmFile] : []),
