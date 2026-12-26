@@ -10,6 +10,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools';
 import { createInlineAffectScorer, previewContract } from 'dsh-world-core/internal/cfc/inlineScorer';
 import { renderMood, renderThoughts } from 'dsh-world-core/internal/cfc/mood';
 import { createLockedDshPrivateHost, streamCfcPrivateOutput, type CfcPrivateHost, type CfcRoleOutput } from 'dsh-world-core/internal/cfc/privateOutput';
+import { buildProactiveGateContract, runProactiveGate } from 'dsh-world-core/internal/cfc/proactiveGate';
 import { reflect, type ReflectionRoom } from 'dsh-world-core/internal/cfc/reflection';
 import { Faults } from 'dsh-world-core/internal/faults';
 import { createWorldCfcController } from 'dsh-world-core/internal/senses/cfc/controller';
@@ -311,4 +312,75 @@ test('withContext forwards upstream finish error chunks intact for dsh-llm-retry
   assert.ok(finish && finish.type === 'finish');
   assert.equal(finish.reason.kind, 'error');
   assert.deepEqual(finish.reason.failure, failure);
+});
+
+test('runProactiveGate uses sidecar route, respects selfName, and returns structured speak/reason decision', async () => {
+  const contract = buildProactiveGateContract('伊蒂娅');
+  assert.match(contract.instruction, /伊蒂娅此刻触发了一次主动唤醒/);
+  assert.ok(!contract.instruction.includes('我'));
+
+  const seen: { provider: string; model: string; userText: string }[] = [];
+  const makeRoom = (payload: object): ReflectionRoom => ({
+    host: {
+      protocol: 'dsh-world-cfc-private-v1',
+      supports: () => true,
+      async *dispatch(req): AsyncIterable<StreamChunk> {
+        seen.push({
+          provider: req.provider,
+          model: req.model,
+          userText: JSON.stringify(req.messages),
+        });
+        const text = JSON.stringify(payload);
+        yield { type: 'block-start', index: 0, blockType: 'text' };
+        yield { type: 'text-delta', index: 0, text };
+        yield { type: 'block-end', index: 0, block: { type: 'text', text } };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      },
+    },
+    provider: 'google-vertex-argon',
+    model: 'gemini-helium-google',
+    sidecar: { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
+    selfName: '伊蒂娅',
+    identity: () => '你是伊蒂娅',
+    lifeContext: () => '今日安排：无',
+    memory: {
+      find: async () => ({ items: [], total: 0, remaining: 0, coverage: [], search: { mode: 'literal', terms: [] } } as never),
+      read: async () => ({ ref: '', content: '', truncated: false } as never),
+    },
+    excerpt: () => undefined,
+    allowed: () => true,
+    spent() {},
+  });
+
+  const silentDecision = await runProactiveGate(
+    makeRoom({ speak: false, reason: '只是淡淡的念头，不必打扰狼' }),
+    '【主动唤醒参考】伊蒂娅刚独自想了一会儿。',
+    new AbortController().signal,
+    () => true,
+    '伊蒂娅',
+  );
+  assert.deepEqual(silentDecision, { speak: false, reason: '只是淡淡的念头，不必打扰狼' });
+  assert.equal(seen[0]?.provider, 'deepseek-official');
+  assert.equal(seen[0]?.model, 'deepseek-v4-pro');
+  assert.match(seen[0]!.userText, /今日生活背景/);
+
+  const speakDecision = await runProactiveGate(
+    makeRoom({ speak: true, reason: '刚看到一部新番消息很想告诉狼' }),
+    '【主动唤醒参考】伊蒂娅刚独自想了一会儿。',
+    new AbortController().signal,
+    () => true,
+    '伊蒂娅',
+  );
+  assert.deepEqual(speakDecision, { speak: true, reason: '刚看到一部新番消息很想告诉狼' });
+
+  await assert.rejects(
+    runProactiveGate(
+      makeRoom({ speak: 'yes', reason: 'invalid' }),
+      '【主动唤醒参考】',
+      new AbortController().signal,
+      () => true,
+      '伊蒂娅',
+    ),
+    /Invalid proactive gate/,
+  );
 });

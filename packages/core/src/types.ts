@@ -32,6 +32,8 @@ export interface WorldConfig {
       preview?: boolean;
       /** Dedicated provider/model for standalone sidecar calls (preview, innerVoice observe, reflection) that do not share the main session prefix. */
       sidecarRoute?: { provider: string; model: string };
+      /** Pre-screen proactive wakes with the cheap sidecar model before waking the main dialogue model. */
+      proactiveGate?: boolean;
       /** Keep tools & toolHistory intact during proactive expression to preserve KV cache; reject unexpected tool calls in-memory. */
       preserveProactiveTools?: boolean;
       reasoning?: { observe?: string; reflect?: string; proactive?: string };

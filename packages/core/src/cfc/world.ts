@@ -17,6 +17,7 @@ import { reflect, type ReflectionRoom } from './reflection.ts';
 import { renderMood, renderThoughts, type Moment } from './mood.ts';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import { CFC_PRIVATE_SESSION_ID, privateJson, resolvePrivateCallControls, type ReasoningPreset } from './privateOutput.ts';
+import { runProactiveGate } from './proactiveGate.ts';
 import { createCfcSdk } from './sdk.ts';
 import { createCfcTrail, readTrailSeed } from './trail.ts';
 import { parseRole, type Turn } from './turn.ts';
@@ -43,6 +44,8 @@ interface Options {
   previewEnabled?: boolean;
   /** Staged reasoning preset for proactive turns ('inherit' keeps live Agent session effort). */
   proactiveReasoningPreset?: ReasoningPreset;
+  /** Pre-screen proactive wakes with the cheap sidecar model before waking the main dialogue model. */
+  proactiveGate?: boolean;
   /** Optional custom self-reference (e.g. companion name) replacing first-person 「我」 in rendered mood/thought prompts. */
   selfName?: string;
   sleepWindow?: [string, string];
@@ -117,6 +120,8 @@ export function createWorldCfc(options: Options) {
       catch { options.fault('voiceArchive'); }
     }
     let thinking: AbortController | undefined;
+    let gating: AbortController | undefined;
+    let gateBackoffUntil = 0;
     let observing: AbortController | undefined;
     let observingPriority: 'high' | 'low' | undefined;
     let dreamState = saved && 'dream' in saved ? saved.dream : undefined;
@@ -206,7 +211,7 @@ export function createWorldCfc(options: Options) {
         expressed: ledger.expressed,
         waiting: () => !!ledger.waitingSince(),
         canRead: ref => !!options.reflection?.()?.excerpt(ref),
-        ready: () => !thinking && !observing && !ledger.pending() && !!options.reflection?.()?.allowed(),
+        ready: () => !thinking && !gating && !observing && !ledger.pending() && !!options.reflection?.()?.allowed(),
         start: (point, signal) => { void think(point, signal); },
       } : undefined,
       observe(point, signal) {
@@ -242,6 +247,7 @@ export function createWorldCfc(options: Options) {
     }
     const apply = (event: AffectEventV3) => {
       thinking?.abort();
+      gating?.abort();
       observing?.abort();
       return clock.event(owner, event);
     };
@@ -600,7 +606,7 @@ export function createWorldCfc(options: Options) {
     function claim(point: ActivePoint, signal: AbortSignal): boolean {
       const room = scorerActive ? options.proactive?.() : undefined;
       const waitingSince = ledger.waitingSince();
-      if (thinking || !room || !room.allow(false) || (point.action === 'followup' && point.reply_expectation === undefined && !waitingSince)) return false;
+      if (thinking || gating || Date.now() < gateBackoffUntil || !room || !room.allow(false) || (point.action === 'followup' && point.reply_expectation === undefined && !waitingSince)) return false;
       const binding = { homeSessionId: room.homeSessionId, conversationId: room.homeSessionId, turnId: randomUUID() };
       const attempt = ledger.claim(point, binding, signal);
       if (!attempt) return false;
@@ -608,36 +614,90 @@ export function createWorldCfc(options: Options) {
       reservations.set(attempt.turnId, attempt.id);
       // Defer model admission until the clock has returned and recorded its considered point.
       queueMicrotask(() => {
-        try {
-          const clue = attempt.origin.clue_id;
-          let moment: Moment;
-          if (attempt.origin.action === 'expression') {
-            const fromReflection = Boolean(attempt.origin.reflection_ts);
-            moment = {
-              kind: 'expression',
-              excerpt: clue ? options.reflection?.()?.excerpt(clue) : undefined,
-              fromReflection,
-            };
-          } else if (attempt.origin.action === 'recall') {
-            if (!clue) throw new Error('Missing recall cue');
-            moment = { kind: 'recall', clueId: clue, excerpt: options.clue?.(clue) ?? '' };
-          } else {
-            moment = { kind: 'followup', waitingSince: waitingSince ? Date.parse(waitingSince) : undefined };
-          }
-          const pending = pendingThoughtBlock();
-          const prompt = [pending?.text, renderMood(attempt.origin, {
-            now: Date.parse(attempt.origin.ts),
-            moment,
-            selfName: options.selfName,
-          })].filter(Boolean).join('\n\n');
-          if (ledger.stillCurrent(attempt.id, signal) && room.enqueue(attempt.triggerId, prompt)) {
-            if (pending) triggerThoughts.set(attempt.triggerId, pending.createdAts);
-            history.record(attempt.origin, 'expression_trigger', true);
-            return;
-          }
-        } catch { options.fault('delivery'); }
-        try { ledger.cancelBeforeDispatch(attempt.id, signal, apply); } catch { options.fault('delivery'); }
-        active.delete(attempt.triggerId); reservations.delete(attempt.turnId); triggerThoughts.delete(attempt.triggerId);
+        void (async () => {
+          try {
+            const clue = attempt.origin.clue_id;
+            let moment: Moment;
+            if (attempt.origin.action === 'expression') {
+              const fromReflection = Boolean(attempt.origin.reflection_ts);
+              moment = {
+                kind: 'expression',
+                excerpt: clue ? options.reflection?.()?.excerpt(clue) : undefined,
+                fromReflection,
+              };
+            } else if (attempt.origin.action === 'recall') {
+              if (!clue) throw new Error('Missing recall cue');
+              moment = { kind: 'recall', clueId: clue, excerpt: options.clue?.(clue) ?? '' };
+            } else {
+              moment = { kind: 'followup', waitingSince: waitingSince ? Date.parse(waitingSince) : undefined };
+            }
+            const pending = pendingThoughtBlock();
+            const prompt = [pending?.text, renderMood(attempt.origin, {
+              now: Date.parse(attempt.origin.ts),
+              moment,
+              selfName: options.selfName,
+            })].filter(Boolean).join('\n\n');
+            if (options.proactiveGate) {
+              const refRoom = options.reflection?.();
+              if (refRoom && refRoom.allowed()) {
+                const gateController = new AbortController();
+                gating = gateController;
+                try {
+                  const decision = await runProactiveGate(
+                    refRoom,
+                    prompt,
+                    AbortSignal.any([signal, gateController.signal]),
+                    () => ledger.stillCurrent(attempt.id, signal) && room.allow(false) && refRoom.allowed(),
+                    options.selfName,
+                  );
+                  if (!ledger.stillCurrent(attempt.id, signal) || !room.allow(false)) {
+                    throw new Error('Proactive gate expired');
+                  }
+                  if (!decision.speak) {
+                    if (pending?.createdAts.length) {
+                      try { clock.consumeThoughts(pending.createdAts); } catch { options.fault('clock'); }
+                    }
+                    settleTrigger(attempt.triggerId, 'silent');
+                    const after = clock.snapshot().afterEvent;
+                    if (after) {
+                      history.record(after, 'expression_gated_silent', true);
+                      trail.event(after, attempt.origin.action);
+                    }
+                    logInnerVoice?.({
+                      ts: now(),
+                      triggeredAt: attempt.origin.ts,
+                      recordedAt: currentTime().toISOString(),
+                      kind: attempt.origin.action,
+                      stage: 'decision',
+                      silent: true,
+                      provider: refRoom.sidecar?.provider || refRoom.provider,
+                      model: refRoom.sidecar?.model || refRoom.model,
+                      innerVoice: decision.reason,
+                      ...(after && { valence: after.valence, arousal: after.arousal, mood: after.mood_label }),
+                    });
+                    return;
+                  }
+                } catch {
+                  if (!signal.aborted && !gateController.signal.aborted) {
+                    gateBackoffUntil = Date.now() + 5 * 60_000;
+                  }
+                  try { ledger.cancelBeforeDispatch(attempt.id, signal, apply); } catch { options.fault('delivery'); }
+                  active.delete(attempt.triggerId); reservations.delete(attempt.turnId); triggerThoughts.delete(attempt.triggerId);
+                  return;
+                } finally {
+                  if (gating === gateController) gating = undefined;
+                }
+              }
+            }
+            if (ledger.stillCurrent(attempt.id, signal) && room.allow(false) && room.enqueue(attempt.triggerId, prompt)) {
+              if (pending) triggerThoughts.set(attempt.triggerId, pending.createdAts);
+              history.record(attempt.origin, 'expression_trigger', true);
+              return;
+            }
+          } catch { options.fault('delivery'); }
+          try { ledger.cancelBeforeDispatch(attempt.id, signal, apply); } catch { options.fault('delivery'); }
+          active.delete(attempt.triggerId); reservations.delete(attempt.turnId); triggerThoughts.delete(attempt.triggerId);
+        })();
       });
       return true;
     }
@@ -754,7 +814,7 @@ export function createWorldCfc(options: Options) {
     };
     return { engine, clock, ledger, owner, apply, startTrigger, settleTrigger, cancelTrigger, flushPendingSentTriggers, dream,
       pendingThoughtBlock, previewInput, observeOutput, onPartnerArrived,
-      interrupt: () => { thinking?.abort(); observing?.abort(); observingPriority = undefined; } };
+      interrupt: () => { thinking?.abort(); gating?.abort(); observing?.abort(); observingPriority = undefined; } };
   }
 
   return {

@@ -165,6 +165,7 @@ export function createWorldCfcController(deps: {
           : undefined;
       })(),
       preserveProactiveTools: cfg?.llm?.preserveProactiveTools === true,
+      proactiveGate: cfg?.llm?.proactiveGate === true,
       selfName: cfg?.selfName?.trim() || undefined,
       observeOnly: leg ? leg.observeOnly !== false : (cfg?.observeOnly === true),
       moodPrompt: leg ? leg.moodPrompt === true : (cfg?.moodPrompt !== false),
@@ -323,6 +324,7 @@ export function createWorldCfcController(deps: {
       previewEnabled: deps.legacyConfig?.llm?.preview === true,
       inlineScorer, observeContextTurns: p.observeContextTurns,
       proactiveReasoningPreset: p.reasoning.proactive,
+      proactiveGate: p.proactiveGate,
       selfName: p.selfName,
       sleepWindow, unknownAckTimeoutMs: p.unknownAckTimeoutMs,
       thresholds: { recall: p.recallThreshold, expression: p.expressionThreshold },
