@@ -389,13 +389,17 @@ function worldConsole(react, worldId, createExtension) {
       useEffect(load, [])
       if (!prompt) return h('div', { className: 'dw-muted' }, msg || '读取中…')
       var legacyFiles = list(prompt.legacyFiles)
+      var isCustom = Boolean(prompt.custom || legacyFiles.length)
       return h('div', { className: 'dw-pane' },
         h(Card, { title: '世界提示词' },
           selfLimit, wikiLimit,
-          h('div', { style: { marginBottom: 8 } }, h('span', { className: 'dw-chip' }, '插件内置 · 随版本自动更新'), ' ',
-            h('span', { className: 'dw-muted' }, '世界提示词与闹钟模板由插件统一维护。额外想长期生效的约定可以直接写在「人设 → 补充」里。')),
+          h('div', { style: { marginBottom: 8 } },
+            h('span', { className: 'dw-chip' }, isCustom ? '自定义模板 · 优先于插件内置' : '插件内置 · 随版本自动更新'), ' ',
+            h('span', { className: 'dw-muted' }, isCustom
+              ? '当前优先加载世界目录中的自定义模板文件（未覆盖的段落回退至插件内置模板）；修改后可在「家会话」点「仅应用已保存设置」生效。'
+              : '当前使用插件内置的世界提示词与闹钟模板；若需自定义，可在世界目录放置 world-prompt.md 或 alarm.md，或在「人设 → 补充」中追加约定。')),
           legacyFiles.length ? h('div', { className: 'dw-muted', style: { marginBottom: 10, padding: '8px 10px', border: '1px solid var(--line)', borderRadius: 8 } },
-            '检测到旧版自定义模板文件已不再加载（原文件仍保留在磁盘未被删除），如需沿用其中内容可复制到「人设 → 补充」：',
+            '当前生效的自定义模板文件：',
             legacyFiles.join('、')) : null,
           h('pre', { className: 'dw-preview' }, prompt.text || '')),
         msg ? h('div', { className: 'dw-bar' }, h('span', { className: msg.indexOf('失败') >= 0 ? 'dw-bad' : 'dw-muted' }, msg)) : null)
@@ -526,7 +530,7 @@ function worldConsole(react, worldId, createExtension) {
       return h(Card, { title: '今日花费', delay: 240 },
         h('div', null, h('span', { className: 'dw-big' + (over ? ' dw-bad' : '') }, '¥' + spent.toFixed(2)), h('span', { className: 'dw-muted' }, daily == null ? ' · 不限额' : ' / ¥' + Number(daily).toFixed(2) + ' 每天')),
         daily != null ? h('div', { className: 'dw-meter' }, h('i', { style: { width: Math.min(100, daily > 0 ? Math.round(spent / daily * 100) : 100) + '%' } })) : null,
-        h('div', { className: 'dw-muted', style: { marginTop: 4 } }, '只算家里的花费，按 DeepSeek 官方价与峰谷时段估算（' + (props.zone || '本地时区') + ' 每日 00:00 重置）。超过后提醒我一次。'),
+        h('div', { className: 'dw-muted', style: { marginTop: 4 } }, '只算家里的花费，按 DeepSeek（含峰谷时段）与 Gemini 官方价折算人民币估算（' + (props.zone || '本地时区') + ' 每日 00:00 重置）。超过后提醒我一次。'),
         turns.length ? h('div', { className: 'dw-turns' },
           h('div', { className: 'dw-muted dw-turns-head' }, '最近 ' + turns.length + ' 次对话（每次从开始到结束）· token：命中缓存 / 未命中 / 输出'),
           turns.slice(at * TURNS_PER_PAGE, (at + 1) * TURNS_PER_PAGE).map(function (turn, i) {
