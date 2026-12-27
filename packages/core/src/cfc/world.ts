@@ -23,6 +23,14 @@ import { createCfcTrail, readTrailSeed } from './trail.ts';
 import { parseRole, type Turn } from './turn.ts';
 
 export type CfcFaultSlot = 'clock' | 'start' | 'stop' | 'event' | 'sample' | 'scorer' | 'delivery' | 'recovery' | 'dream' | 'reflection' | 'voiceArchive';
+export type CfcStateSampleKind = 'start' | 'tick' | 'commit' | 'rebase' | 'sleep-window';
+export interface CfcStateSample {
+  ts: string;
+  sleeping: boolean;
+  valence: number;
+  arousal: number;
+  kind: CfcStateSampleKind;
+}
 interface RoomWake {
   homeSessionId: string;
   allow(atDispatch: boolean): boolean;
@@ -59,6 +67,7 @@ interface Options {
   proof?(route: DeliveryRoute): Pick<DeliveryAck, 'status' | 'ts'> | undefined;
   thresholds?: CfcThresholds;
   history?: ReturnType<typeof createCfcHistory>;
+  onState?: (sample: CfcStateSample) => void;
   fault(code: CfcFaultSlot): void;
   healthy?(slot?: CfcFaultSlot): void;
 }
@@ -89,6 +98,18 @@ export function createWorldCfc(options: Options) {
   const history = options.history ?? createCfcHistory(options.worldDir);
   const currentTime = options.now ?? (() => new Date());
   const now = () => formatLocalTime(currentTime(), options.timeZone);
+  function emitPoint(point: Point | undefined, kind: CfcStateSampleKind): void {
+    if (!point || !options.onState) return;
+    try {
+      options.onState({
+        ts: point.ts,
+        sleeping: point.blocked_by === 'sleep_window',
+        valence: point.valence,
+        arousal: point.arousal,
+        kind,
+      });
+    } catch { /* isolate state observer */ }
+  }
   let run: ReturnType<typeof startRun> | undefined;
   const currentThresholds: CfcThresholds = { ...options.thresholds };
   let currentSleepWindow: [string, string] | undefined = options.sleepWindow ? [...options.sleepWindow] : undefined;
@@ -206,6 +227,7 @@ export function createWorldCfc(options: Options) {
       load: ledger.loadCheckpoint, save: ledger.saveCheckpoint,
       timers: { set: (fn, ms) => setTimeout(fn, ms).unref(), clear: id => clearTimeout(id as NodeJS.Timeout) },
       claim(point, signal) { return claim(point, signal); },
+      onState: (point, kind) => emitPoint(point, kind),
       fault: () => options.fault('clock'),
       reflection: scorerActive && options.proactive && options.reflection ? {
         expressed: ledger.expressed,
@@ -654,6 +676,7 @@ export function createWorldCfc(options: Options) {
                     throw new Error('Proactive gate expired');
                   }
                   if (!decision.speak) {
+                    history.record(attempt.origin, 'expression_gated', true);
                     if (pending?.createdAts.length) {
                       try { clock.consumeThoughts(pending.createdAts); } catch { options.fault('clock'); }
                     }
@@ -931,6 +954,9 @@ export function createWorldCfc(options: Options) {
     setSleepWindow(window: [string, string]) {
       currentSleepWindow = [window[0], window[1]];
       run?.engine.setSleepWindow(currentSleepWindow);
+      if (run) {
+        try { emitPoint(run.clock.sample(), 'sleep-window'); } catch { /* non-fatal */ }
+      }
     },
     quarantinedCount: () => run?.ledger.quarantinedCount() ?? 0,
     clearQuarantined(id?: string) {

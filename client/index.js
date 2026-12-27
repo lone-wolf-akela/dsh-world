@@ -1167,7 +1167,7 @@ function worldConsole(react, worldId, createExtension) {
       return '已开启，世界启动后生效'
     }
     var CFC_RANGES = [['4h', '4 小时'], ['24h', '24 小时'], ['7d', '7 天'], ['30d', '30 天']]
-    var CFC_KIND_LABEL = { chat: '对话', reflection_trigger: '触发思考', expression_trigger: '触发表达', reflection: '自主思考', alarm: '闹钟', partner: '到达', start: '启动', stop: '停止', live: '此刻' }
+    var CFC_KIND_LABEL = { chat: '对话', reflection_trigger: '触发思考', expression_trigger: '触发表达', expression_gated: '侧车拦截（沉默）', expression_gated_silent: '拦截落回', reflection: '自主思考', alarm: '闹钟', partner: '到达', start: '启动', stop: '停止', live: '此刻' }
     var CFC_SERIES = [
       { key: 'v', label: 'V 效价', color: '#c49a52' },
       { key: 'a', label: 'A 唤醒度', color: '#c4553a' },
@@ -1374,7 +1374,9 @@ function worldConsole(react, worldId, createExtension) {
               })
             }) : null,
             !hidden.e ? points.map(function (pt, idx) {
-              if (pt.kind !== 'expression_trigger') return null
+              var isTrigger = pt.kind === 'expression_trigger'
+              var isGated = pt.kind === 'expression_gated'
+              if (!isTrigger && !isGated) return null
               var x = xOf(pt.t)
               return h('line', {
                 key: 'em-' + idx,
@@ -1382,8 +1384,9 @@ function worldConsole(react, worldId, createExtension) {
                 y1: typeof pt.e === 'number' ? yUrge(pt.e) : BOT_PT,
                 y2: yUrge(0),
                 stroke: '#5a8f69',
-                strokeOpacity: 0.38,
-                strokeWidth: 1.2,
+                strokeOpacity: isTrigger ? 0.38 : 0.4,
+                strokeWidth: isTrigger ? 1.2 : 1,
+                strokeDasharray: isTrigger ? undefined : '2,2',
               })
             }) : null,
             !hidden.r ? h('path', { d: buildPath('r', yUrge), fill: 'none', stroke: '#4a7c9b', strokeWidth: 2, strokeLinejoin: 'round', strokeLinecap: 'round' }) : null,
@@ -1400,8 +1403,14 @@ function worldConsole(react, worldId, createExtension) {
               return null
             }) : null,
             !hidden.e ? points.map(function (pt, idx) {
-              if (typeof pt.e !== 'number' || pt.kind !== 'expression_trigger') return null
-              return h('circle', { key: 'ep-' + idx, cx: xOf(pt.t), cy: yUrge(pt.e), r: 3.5, fill: '#5a8f69', stroke: '#fff', strokeWidth: 1.2 })
+              if (typeof pt.e !== 'number') return null
+              if (pt.kind === 'expression_trigger') {
+                return h('circle', { key: 'ep-' + idx, cx: xOf(pt.t), cy: yUrge(pt.e), r: 3.5, fill: '#5a8f69', stroke: '#fff', strokeWidth: 1.2 })
+              }
+              if (pt.kind === 'expression_gated') {
+                return h('circle', { key: 'eg-' + idx, cx: xOf(pt.t), cy: yUrge(pt.e), r: 3.5, fill: '#fff', stroke: '#5a8f69', strokeWidth: 1.8 })
+              }
+              return null
             }) : null,
             showDots && !hidden.r ? points.map(function (pt, idx) {
               return typeof pt.r === 'number' ? h('circle', { key: 'rd-' + idx, cx: xOf(pt.t), cy: yUrge(pt.r), r: 2.3, fill: '#4a7c9b' }) : null
@@ -2141,6 +2150,9 @@ function createEcosystemConsole(c) {
     /** QQ 那几扇门在自己的前缀下（…/qq/*），不和 console 混在一起。 */
     function qqGet(path) { return getFrom(prefix + '/qq/', path) }
     function qqPost(path, body) { return postTo(prefix + '/qq/', path, body) }
+    /** 桌面同步（协议 v1）路由在 …/desktop-sync/*。 */
+    function dsGet(path) { return getFrom(prefix + '/desktop-sync/', path) }
+    function dsPost(path, body) { return postTo(prefix + '/desktop-sync/', path, body) }
     function Wechat(props) {
       var w = props.wechat, zone = props.zone
       var contextState = useState(String(w.contextMessages)), context = contextState[0], setContext = contextState[1]
@@ -3123,9 +3135,209 @@ function createEcosystemConsole(c) {
           h('div', { className: 'dw-muted' }, '只控制会话顶部快捷按钮是否显示，不会停用小屋或记忆功能本身。'),
           h(Status, { msg: msg })))
     }
+    /** 桌面同步（协议 v1）：连接状态、活跃客户端明细、模拟 QQ 消息推送与脱敏事件日志。 */
+    function DesktopSync(props) {
+      var zone = props.zone, companionName = props.name || '伊蒂娅'
+      var dataState = useState(null), data = dataState[0], setData = dataState[1]
+      var loadErrState = useState(''), loadErr = loadErrState[0], setLoadErr = loadErrState[1]
+      var roleState = useState('edea'), simRole = roleState[0], setSimRole = roleState[1]
+      var textState = useState(''), simText = textState[0], setSimText = textState[1]
+      var simBusyState = useState(false), simBusy = simBusyState[0], setSimBusy = simBusyState[1]
+      var simMsgState = useState(''), simMsg = simMsgState[0], setSimMsg = simMsgState[1]
+      var logMsgState = useState(''), logMsg = logMsgState[0], setLogMsg = logMsgState[1]
+      var clearBusyState = useState(false), clearBusy = clearBusyState[0], setClearBusy = clearBusyState[1]
+      var loadRef = useRef(null)
+
+      function fetchStatus() {
+        dsGet('status').then(function (res) {
+          setData(res)
+          setLoadErr('')
+        }, function (e) {
+          setLoadErr(String((e && e.message) || e))
+        })
+      }
+
+      useEffect(function () {
+        var alive = true
+        function load() {
+          if (!alive) return
+          dsGet('status').then(function (res) {
+            if (!alive) return
+            setData(res)
+            setLoadErr('')
+          }, function (e) {
+            if (!alive) return
+            setLoadErr(String((e && e.message) || e))
+          })
+        }
+        loadRef.current = load
+        load()
+        var timer = typeof setInterval === 'function' ? setInterval(function () {
+          if (typeof document === 'undefined' || document.visibilityState === 'visible') load()
+        }, 3000) : null
+        return function () {
+          alive = false
+          loadRef.current = null
+          if (timer && typeof clearInterval === 'function') clearInterval(timer)
+        }
+      }, [props.tick])
+
+      function sendSim() {
+        var text = String(simText || '')
+        if (!text.trim()) { setSimMsg('请输入要模拟发送的消息内容'); return }
+        setSimBusy(true); setSimMsg('')
+        dsPost('simulate', { role: simRole, text: text }).then(function (res) {
+          var delivered = res && typeof res.deliveredTo === 'number' ? res.deliveredTo : 0
+          var tip = delivered > 0
+            ? '已推送给 ' + delivered + ' 个在线客户端（id=' + ((res && res.id) || '—') + '）'
+            : '已触发模拟发送，但当前没有在线客户端（id=' + ((res && res.id) || '—') + '）'
+          setSimMsg(tip)
+          setSimText('')
+          if (loadRef.current) loadRef.current()
+          else fetchStatus()
+        }, failedTo(setSimMsg)).then(function () { setSimBusy(false) })
+      }
+
+      function clearLogs() {
+        setClearBusy(true); setLogMsg('')
+        dsPost('clear-logs', {}).then(function () {
+          setLogMsg('已清空内存日志')
+          if (loadRef.current) loadRef.current()
+          else fetchStatus()
+        }, failedTo(setLogMsg)).then(function () { setClearBusy(false) })
+      }
+
+      var status = data && data.status
+      var serving = Boolean(status && status.serving)
+      var ready = Boolean(status && status.ready)
+      var enabled = Boolean(data && data.enabled)
+      var worldRunning = Boolean((data && data.running) || props.running)
+      var startError = data && data.startError
+      var clients = list(status && status.clients)
+      var logs = list(data && data.logs)
+      var curState = status && status.currentState
+
+      var headline = !data
+        ? (loadErr ? '● 读取状态失败' : '● 读取中…')
+        : serving && ready
+          ? '● 监听中 · 已就绪'
+          : serving
+            ? '● 监听中 · 等待作息状态就绪（503）'
+            : startError
+              ? '● 启动失败'
+              : !enabled
+                ? '○ 未启用（EDEA_DESKTOP_SYNC_ENABLED != true）'
+                : !worldRunning
+                  ? '○ 世界未运行'
+                  : '○ 未在监听'
+      var headlineClass = serving && ready ? 'dw-ok' : (startError || loadErr ? 'dw-bad' : 'dw-muted')
+
+      var vaText = curState
+        ? ((curState.sleeping ? '睡眠中（空书房）' : '清醒')
+          + ' · V=' + (curState.v === null || curState.v === undefined ? 'null' : curState.v)
+          + ' · A=' + (curState.a === null || curState.a === undefined ? 'null' : curState.a)
+          + (curState.updatedAt ? ' · ' + local(curState.updatedAt, zone) : ''))
+        : '尚无有效快照（握手返回 503）'
+
+      var allowList = list(status && status.allowedIps)
+      var countsText = status
+        ? ('状态 ' + (status.sentStates || 0)
+          + ' / 消息 ' + (status.sentMessages || 0)
+          + ' / 模拟 ' + (status.simulatedMessages || 0)
+          + ' / 拒绝握手 ' + (status.handshakeRejects || 0))
+        : '—'
+
+      return h('div', { className: 'dw-pane' },
+        h(Card, { title: '桌面同步（协议 v1）', delay: 80 }, [
+          h('div', { key: 'head', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 } }, [
+            h('span', { key: 'st', className: 'dw-big ' + headlineClass }, headline),
+            h('button', { key: 'rf', className: 'dw-btn', type: 'button', onClick: fetchStatus }, '刷新'),
+          ]),
+          loadErr ? h('div', { key: 'le', className: 'dw-bad' }, '读取失败：' + loadErr) : null,
+          startError ? h('div', { key: 'se', className: 'dw-bad' }, '启动错误：' + startError) : null,
+          KV([
+            ['监听地址', status && status.url ? status.url : '—'],
+            ['在线连接数', status ? (String(status.connections || 0) + ' / ' + String(status.maxConnections || 0)) : '—'],
+            ['当前作息与 V/A', vaText],
+            ['累计发送', countsText],
+            ['来源 IP 白名单', status ? (allowList.length ? allowList.join(', ') : '未限制（留空）') : '—'],
+            status && status.lastError ? ['最近错误', h('span', { className: 'dw-bad' }, status.lastError)] : null,
+          ]),
+          h('div', { key: 'clients-title', style: { marginTop: 10, fontWeight: 600 } }, '在线客户端'),
+          clients.length ? h('div', { key: 'clients', style: { display: 'grid', gap: 6, marginTop: 6 } }, clients.map(function (cli) {
+            return h('div', { key: cli.id, className: 'dw-muted', style: { padding: '6px 8px', border: '1px solid var(--line, rgba(128,128,128,0.25))', borderRadius: 6, fontSize: 12, fontVariantNumeric: 'tabular-nums' } },
+              h('div', null, h('b', null, cli.id), ' · ' + cli.remoteAddress + ' · seq=' + cli.seq + ' · 队列 ' + cli.queueDepth + ' 条 / ' + cli.queuedBytes + ' B'),
+              h('div', null, '连接 ' + local(cli.connectedAt, zone) + ' · 最近心跳 ' + local(cli.lastPingAt, zone) + ' · 状态 ' + cli.sentStates + ' / 消息 ' + cli.sentMessages + ' / pong ' + cli.pongs))
+          })) : h('div', { key: 'no-clients', className: 'dw-muted', style: { marginTop: 4 } }, '当前无桌面客户端连接'),
+        ]),
+        h(Card, { title: '模拟发送 QQ 消息（测试数据流）', delay: 140 }, [
+          h('div', { key: 'role', className: 'dw-setting', style: { flexWrap: 'wrap', gap: 8 } }, [
+            h('span', { key: 'lbl', className: 'dw-muted' }, '发送身份：'),
+            h('span', { key: 'seg', className: 'dw-seg', role: 'group', 'aria-label': '模拟消息发送身份' }, [
+              ['user', '用户（user）'],
+              ['edea', companionName + '（edea）'],
+            ].map(function (opt) {
+              var active = simRole === opt[0]
+              return h('button', {
+                key: opt[0], type: 'button',
+                className: active ? 'on' : '',
+                'aria-pressed': active,
+                disabled: simBusy,
+                onClick: function () { setSimRole(opt[0]); setSimMsg('') },
+              }, opt[1])
+            })),
+          ]),
+          h('textarea', {
+            key: 'txt',
+            rows: 3,
+            maxLength: 4000,
+            'aria-label': '模拟消息内容',
+            placeholder: serving ? '输入测试文本，按 Ctrl+Enter 或点击下方按钮直接推送给桌面客户端' : '桌面同步服务未运行，启动监听后可发送测试消息',
+            disabled: !serving || simBusy,
+            value: simText,
+            style: { width: '100%', boxSizing: 'border-box', marginTop: 6, resize: 'vertical' },
+            onChange: function (e) { setSimText(e.target.value); setSimMsg('') },
+            onKeyDown: function (e) {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !(e.nativeEvent || e).isComposing) {
+                e.preventDefault()
+                if (serving && !simBusy && simText.trim()) sendSim()
+              }
+            },
+          }),
+          h('div', { key: 'act', className: 'dw-setting', style: { marginTop: 8, gap: 8 } }, [
+            h('button', {
+              key: 'send', className: 'dw-btn primary', type: 'button',
+              disabled: !serving || simBusy || !simText.trim(),
+              onClick: sendSim,
+            }, simBusy ? '推送中…' : '推送给客户端'),
+            h('span', { key: 'hint', className: 'dw-muted', style: { fontSize: 12 } }, '仅通过协议 v1 推送给当前在线桌面客户端，不发真实 QQ、不触发模型推理、不写入对话记忆。'),
+          ]),
+          h(Status, { key: 'sm', msg: simMsg }),
+        ]),
+        h(Card, { title: '连接与事件日志', delay: 200 }, [
+          h('div', { key: 'bar', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 8 } }, [
+            h('span', { key: 'cnt', className: 'dw-muted' }, '共 ' + logs.length + ' 条（仅保留最近 100 条，不含密钥或真实聊天正文）'),
+            h('div', { key: 'btns', style: { display: 'flex', gap: 8 } }, [
+              h('button', { key: 'rf', className: 'dw-btn', type: 'button', onClick: fetchStatus }, '刷新'),
+              h('button', { key: 'clr', className: 'dw-btn', type: 'button', disabled: clearBusy || !logs.length, onClick: clearLogs }, clearBusy ? '清空中…' : '清空日志'),
+            ]),
+          ]),
+          logs.length ? h('div', {
+            key: 'list',
+            role: 'log',
+            'aria-label': '桌面同步事件日志',
+            style: { maxHeight: 320, overflow: 'auto', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12, display: 'grid', gap: 4 },
+          }, logs.map(function (entry) {
+            var cls = entry.level === 'error' || entry.level === 'warn' ? 'dw-bad' : 'dw-muted'
+            return h('div', { key: entry.id, className: cls, style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word' } },
+              '[' + local(entry.at, zone) + '] [' + entry.kind + '] ' + entry.summary)
+          })) : h('div', { key: 'empty', className: 'dw-muted' }, '暂无事件日志'),
+          h(Status, { key: 'lm', msg: logMsg }),
+        ]))
+    }
     return {
       tabs: function () {
-        return [['overview', '概览'], ['room', '小屋'], ['persona', '人设'], ['prompt', '世界提示词'], ['records', '记录'], ['archive', '档案'], ['photos', '相册'], ['qq', 'QQ'], ['wechat', '微信'], ['telegram', 'Telegram'], ['phone', '手机端'], ['computer', '我的电脑'], ['inbox', '信箱'], ['cfc', 'VA-CfC'], ['appearance', '外观']]
+        return [['overview', '概览'], ['room', '小屋'], ['persona', '人设'], ['prompt', '世界提示词'], ['records', '记录'], ['archive', '档案'], ['photos', '相册'], ['qq', 'QQ'], ['desktopSync', '桌面同步'], ['wechat', '微信'], ['telegram', 'Telegram'], ['phone', '手机端'], ['computer', '我的电脑'], ['inbox', '信箱'], ['cfc', 'VA-CfC'], ['appearance', '外观']]
       },
       overviewCards: function (snap, props) {
         return [
@@ -3137,6 +3349,7 @@ function createEcosystemConsole(c) {
         var snap = ctx.snap, name = ctx.name, inbox = snap.modules && snap.modules.inbox
         if (tab === 'room') return h(Room, { name: name, room: snap.room, refresh: ctx.refresh })
         if (tab === 'qq') return h('div', { className: 'dw-pane' }, snap.native ? h(Qq, { native: snap.native, onSaved: ctx.refresh }) : h(Card, { title: 'QQ' }, h('div', { className: 'dw-muted' }, 'QQ 通道未开启，请在概览的「接入」中检查配置和开关。')))
+        if (tab === 'desktopSync') return h(DesktopSync, { zone: snap.timeZone, tick: ctx.tick, running: ctx.running, name: name })
         if (tab === 'wechat') return h('div', { className: 'dw-pane' }, snap.wechat ? h(Wechat, { wechat: snap.wechat, zone: snap.timeZone, onSaved: ctx.refresh }) : h(Card, { title: '微信' }, h('div', { className: 'dw-muted' }, '微信通道未开启，请在概览的「接入」中检查配置和开关。')))
         if (tab === 'telegram') return h('div', { className: 'dw-pane' }, snap.telegram ? h(Telegram, { telegram: snap.telegram, zone: snap.timeZone, onSaved: ctx.refresh }) : h(Card, { title: 'Telegram' }, h('div', { className: 'dw-muted' }, 'Telegram 通道未开启，请在概览的「接入」中检查配置和开关。')))
         if (tab === 'phone') return h(Phone, { worldId: snap.worldId })
@@ -3145,7 +3358,7 @@ function createEcosystemConsole(c) {
         if (tab === 'appearance') return h(Appearance, { entries: snap.headerEntries, refresh: ctx.refresh })
         return null
       },
-      test: { Inbox: Inbox, Room: Room, Phone: Phone, Modules: Modules, Computer: Computer, Wechat: Wechat, Qq: Qq, Telegram: Telegram, Balcony: Balcony, Appearance: Appearance },
+      test: { Inbox: Inbox, Room: Room, Phone: Phone, Modules: Modules, Computer: Computer, Wechat: Wechat, Qq: Qq, DesktopSync: DesktopSync, Telegram: Telegram, Balcony: Balcony, Appearance: Appearance },
     }
   }
 

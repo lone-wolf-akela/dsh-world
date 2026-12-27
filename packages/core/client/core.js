@@ -1165,7 +1165,7 @@ function worldConsole(react, worldId, createExtension) {
       return '已开启，世界启动后生效'
     }
     var CFC_RANGES = [['4h', '4 小时'], ['24h', '24 小时'], ['7d', '7 天'], ['30d', '30 天']]
-    var CFC_KIND_LABEL = { chat: '对话', reflection_trigger: '触发思考', expression_trigger: '触发表达', reflection: '自主思考', alarm: '闹钟', partner: '到达', start: '启动', stop: '停止', live: '此刻' }
+    var CFC_KIND_LABEL = { chat: '对话', reflection_trigger: '触发思考', expression_trigger: '触发表达', expression_gated: '侧车拦截（沉默）', expression_gated_silent: '拦截落回', reflection: '自主思考', alarm: '闹钟', partner: '到达', start: '启动', stop: '停止', live: '此刻' }
     var CFC_SERIES = [
       { key: 'v', label: 'V 效价', color: '#c49a52' },
       { key: 'a', label: 'A 唤醒度', color: '#c4553a' },
@@ -1372,7 +1372,9 @@ function worldConsole(react, worldId, createExtension) {
               })
             }) : null,
             !hidden.e ? points.map(function (pt, idx) {
-              if (pt.kind !== 'expression_trigger') return null
+              var isTrigger = pt.kind === 'expression_trigger'
+              var isGated = pt.kind === 'expression_gated'
+              if (!isTrigger && !isGated) return null
               var x = xOf(pt.t)
               return h('line', {
                 key: 'em-' + idx,
@@ -1380,8 +1382,9 @@ function worldConsole(react, worldId, createExtension) {
                 y1: typeof pt.e === 'number' ? yUrge(pt.e) : BOT_PT,
                 y2: yUrge(0),
                 stroke: '#5a8f69',
-                strokeOpacity: 0.38,
-                strokeWidth: 1.2,
+                strokeOpacity: isTrigger ? 0.38 : 0.4,
+                strokeWidth: isTrigger ? 1.2 : 1,
+                strokeDasharray: isTrigger ? undefined : '2,2',
               })
             }) : null,
             !hidden.r ? h('path', { d: buildPath('r', yUrge), fill: 'none', stroke: '#4a7c9b', strokeWidth: 2, strokeLinejoin: 'round', strokeLinecap: 'round' }) : null,
@@ -1398,8 +1401,14 @@ function worldConsole(react, worldId, createExtension) {
               return null
             }) : null,
             !hidden.e ? points.map(function (pt, idx) {
-              if (typeof pt.e !== 'number' || pt.kind !== 'expression_trigger') return null
-              return h('circle', { key: 'ep-' + idx, cx: xOf(pt.t), cy: yUrge(pt.e), r: 3.5, fill: '#5a8f69', stroke: '#fff', strokeWidth: 1.2 })
+              if (typeof pt.e !== 'number') return null
+              if (pt.kind === 'expression_trigger') {
+                return h('circle', { key: 'ep-' + idx, cx: xOf(pt.t), cy: yUrge(pt.e), r: 3.5, fill: '#5a8f69', stroke: '#fff', strokeWidth: 1.2 })
+              }
+              if (pt.kind === 'expression_gated') {
+                return h('circle', { key: 'eg-' + idx, cx: xOf(pt.t), cy: yUrge(pt.e), r: 3.5, fill: '#fff', stroke: '#5a8f69', strokeWidth: 1.8 })
+              }
+              return null
             }) : null,
             showDots && !hidden.r ? points.map(function (pt, idx) {
               return typeof pt.r === 'number' ? h('circle', { key: 'rd-' + idx, cx: xOf(pt.t), cy: yUrge(pt.r), r: 2.3, fill: '#4a7c9b' }) : null
