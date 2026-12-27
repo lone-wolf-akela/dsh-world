@@ -2,7 +2,8 @@ import { createCfcHistory, type CfcHistoryRange, type CfcHistoryResponse } from 
 import { createInlineAffectScorer, type InlineScoringScale } from '../../cfc/inlineScorer.ts';
 import { moodLabelZh } from '../../cfc/mood.ts';
 import { createLockedDshPrivateHost, type CfcPrivateHost, type ReasoningPreset } from '../../cfc/privateOutput.ts';
-import { createWorldCfc, type CfcFaultSlot, type WorldCfc } from '../../cfc/world.ts';
+import { createWorldCfc, type CfcFaultSlot, type CfcStateSample, type CfcStateSampleKind, type WorldCfc } from '../../cfc/world.ts';
+export type { CfcStateSample, CfcStateSampleKind };
 import { VA_CFC_WEIGHTS_REVISION } from '../../cfc/weights.ts';
 import type { Faults } from '../../faults.ts';
 import type { WorldConfig } from '../../types.ts';
@@ -108,6 +109,14 @@ export function createWorldCfcController(deps: {
   let activeSignature = '';
   let activeStarted = false;
   let lifeRunning = false;
+  let latestState: CfcStateSample | undefined;
+  const stateListeners = new Set<(sample: CfcStateSample | undefined) => void>();
+  const notifyState = (sample: CfcStateSample | undefined) => {
+    latestState = sample;
+    for (const listener of stateListeners) {
+      try { listener(sample); } catch { /* isolate state subscriber */ }
+    }
+  };
   const slotFaults = new Map<CfcFaultSlot, string>();
 
   const syncFaults = () => {
@@ -250,6 +259,7 @@ export function createWorldCfcController(deps: {
       activeStarted = false;
       activeSignature = '';
       clearSlotFault();
+      notifyState(undefined);
       deps.onStateChange?.();
       return;
     }
@@ -272,6 +282,7 @@ export function createWorldCfcController(deps: {
       activeStarted = false;
       activeSignature = '';
       clearSlotFault();
+      notifyState(undefined);
       if (p.enabled && !avail.available && avail.reason) setSlotFault('start', avail.reason);
       else if (p.enabled && !p.observeOnly && p.innerVoice && !routeOk && route?.provider && route?.model) {
         setSlotFault('start', `模型路由已变更为 ${route.provider}/${route.model}，请在控制台重新勾选确认私有独白告知`);
@@ -329,6 +340,7 @@ export function createWorldCfcController(deps: {
       sleepWindow, unknownAckTimeoutMs: p.unknownAckTimeoutMs,
       thresholds: { recall: p.recallThreshold, expression: p.expressionThreshold },
       history: historyStore,
+      onState: sample => notifyState(sample),
       alarm: deps.alarm,
       proactive: p.proactive && (!legacy || legacyHostOk) ? deps.proactive : undefined,
       reflection: p.finalOnly && routeOk && inlineScorer ? deps.reflection : undefined,
@@ -344,6 +356,7 @@ export function createWorldCfcController(deps: {
       activeHasRole = false;
       activeStarted = false;
       activeSignature = '';
+      notifyState(undefined);
       deps.onStateChange?.();
       return;
     }
@@ -530,6 +543,11 @@ export function createWorldCfcController(deps: {
         env,
       };
     },
-    dispose() { unsub(); active?.stop(); active = undefined; activeStarted = false; clearSlotFault(); },
+    currentState: (): CfcStateSample | undefined => (active && activeStarted ? latestState : undefined),
+    subscribeState(listener: (sample: CfcStateSample | undefined) => void): () => void {
+      stateListeners.add(listener);
+      return () => { stateListeners.delete(listener); };
+    },
+    dispose() { unsub(); active?.stop(); active = undefined; activeStarted = false; clearSlotFault(); notifyState(undefined); stateListeners.clear(); },
   };
 }

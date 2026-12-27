@@ -1574,6 +1574,41 @@ test('Console top tabs include 手机端 pointing to the standalone dsh-an-shore
   assert.match(phoneText, /worldId: whaledream/);
 });
 
+test('Console top tabs include 桌面同步 with status, simulate form, and logs view', async () => {
+  const source = await readFile('client/index.js', 'utf8');
+  type El = { type: unknown; props: Record<string, unknown> | null; children: unknown[] };
+  const react = {
+    createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): El => ({ type, props, children }),
+    useState: (v: unknown) => [typeof v === 'function' ? (v as () => unknown)() : v, () => {}],
+    useEffect: () => {},
+    useRef: (current: unknown) => ({ current }),
+  };
+  let loaded: { factory: (req: (n: string) => unknown) => { __test: (id: string) => Record<string, unknown> } } | undefined;
+  runInNewContext(source, { fetch: async () => ({ ok: true, json: async () => ({}) }), window: { __ModuleLoader__: { load: (e: typeof loaded) => { loaded = e; } } } });
+  const tested = loaded!.factory(() => react).__test('edea') as { View: unknown; DesktopSync: (p: Record<string, unknown>) => El };
+  const text = (node: unknown): string => {
+    if (node == null || typeof node === 'boolean') return '';
+    if (Array.isArray(node)) return node.map(text).join('');
+    if (typeof node !== 'object') return String(node);
+    const el = node as El;
+    if (typeof el.type === 'function') return text((el.type as (p: unknown) => unknown)({ ...el.props, children: el.children }));
+    return text(el.children);
+  };
+  const viewText = text(react.createElement(tested.View as never, {
+    snap: { worldId: 'edea', timeZone: 'Asia/Shanghai', now: '2026-12-27T03:30:00Z', life: null, health: [], memory: { turns: 0, windowTurns: 100, approxTokens: 0, records: 0, sessions: 0 } },
+    error: null, tick: 0, refresh: () => {},
+  }));
+  assert.match(viewText, /桌面同步/);
+  const dsText = text(tested.DesktopSync({ zone: 'Asia/Shanghai', tick: 0, running: true, name: '伊蒂娅' }));
+  assert.match(dsText, /桌面同步（协议 v1）/);
+  assert.match(dsText, /模拟发送 QQ 消息（测试数据流）/);
+  assert.match(dsText, /用户（user）/);
+  assert.match(dsText, /伊蒂娅（edea）/);
+  assert.match(dsText, /推送给客户端/);
+  assert.match(dsText, /连接与事件日志/);
+  assert.match(dsText, /清空日志/);
+});
+
 test('Room tab offers inline-confirmed 卸载小屋 button and posts to room/uninstall', async () => {
   const source = await readFile('client/index.js', 'utf8');
   type El = { type: unknown; props: Record<string, unknown> | null; children: unknown[] };

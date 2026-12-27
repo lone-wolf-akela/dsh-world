@@ -263,6 +263,8 @@ export function createBridge(options: Loose) {
   };
 
   const dispatchEvent = (event: Loose) => {
+    const selfId = event?.self_id != null ? String(event.self_id) : '';
+    if (selfId) safeInvoke('onSelfId', callbackOf('onSelfId'), selfId);
     const post = event?.post_type;
     if (post === 'message') {
       if (event?.message_type === 'group') handleGroupEvent(event);

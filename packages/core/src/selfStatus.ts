@@ -105,7 +105,8 @@ export function resolveProbeTarget(
   const baseFromEnv = firstEnvValue(meta?.baseURLEnv, env);
   const rawBase = baseFromEnv || meta?.defaultBaseURL;
 
-  const isGoogle = lower === 'google' || Boolean(rawBase && rawBase.includes('generativelanguage.googleapis.com'));
+  const isGoogle = lower === 'google' || lower === 'google-vertex-argon'
+    || Boolean(rawBase && rawBase.includes('generativelanguage.googleapis.com'));
   if (isGoogle) {
     const base = rawBase && isHttpUrl(rawBase) ? rawBase : 'https://generativelanguage.googleapis.com/v1beta';
     const keyValue = firstEnvValue(meta?.nativeAuth?.env, env) ?? firstEnvValue(['GEMINI_API_KEY', 'GOOGLE_API_KEY'], env);

@@ -384,3 +384,66 @@ test('runProactiveGate uses sidecar route, respects selfName, and returns struct
     /Invalid proactive gate/,
   );
 });
+
+test('runProactiveGate prepends stable projected home history before dynamic wake suffix', async () => {
+  const captured: Array<readonly unknown[]> = [];
+  const homeHistory = [
+    { role: 'user', content: [{ type: 'text', text: '中午炸鸡排' }, { type: 'image', mediaType: 'image/png', data: 'abc' }] },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'text', text: '看起来很香' },
+        { type: 'tool-call', id: 'c1', name: 'keep_photo', arguments: '{}' },
+      ],
+    },
+    { role: 'tool', toolCallId: 'c1', content: [{ type: 'text', text: 'saved' }] },
+    { role: 'assistant', content: [{ type: 'text', text: '伊蒂娅收进相册了。' }] },
+  ] as never[];
+
+  const room: ReflectionRoom = {
+    host: {
+      protocol: 'dsh-world-cfc-private-v1',
+      supports: () => true,
+      async *dispatch(req): AsyncIterable<StreamChunk> {
+        captured.push(req.messages);
+        const text = JSON.stringify({ speak: false, reason: '刚聊过午饭，先安静待着' });
+        yield { type: 'block-start', index: 0, blockType: 'text' };
+        yield { type: 'text-delta', index: 0, text };
+        yield { type: 'block-end', index: 0, block: { type: 'text', text } };
+        yield { type: 'finish', reason: { kind: 'stop' } };
+      },
+    },
+    provider: 'google-vertex-argon',
+    model: 'gemini-helium-google',
+    sidecar: { provider: 'deepseek-official', model: 'deepseek-v4-pro' },
+    selfName: '伊蒂娅',
+    identity: () => '你是伊蒂娅',
+    lifeContext: () => '15:30 逛新番',
+    homeMessages: () => homeHistory as never,
+    memory: {
+      find: async () => ({ items: [], total: 0, remaining: 0, coverage: [], search: { mode: 'literal', terms: [] } } as never),
+      read: async () => ({ ref: '', content: '', truncated: false } as never),
+    },
+    excerpt: () => undefined,
+    allowed: () => true,
+    spent() {},
+  };
+
+  await runProactiveGate(room, '【主动唤醒参考】\n第一次唤醒', new AbortController().signal, () => true, '伊蒂娅');
+  await runProactiveGate(room, '【主动唤醒参考】\n第二次唤醒', new AbortController().signal, () => true, '伊蒂娅');
+
+  assert.equal(captured.length, 2);
+  const first = captured[0] as Array<{ role: string; content: Array<{ type: string; text?: string }> }>;
+  const second = captured[1] as Array<{ role: string; content: Array<{ type: string; text?: string }> }>;
+  // Stable prefix: all history messages before the final dynamic wake user message match identically.
+  assert.equal(first.length, 5);
+  assert.deepEqual(first.slice(0, 4), second.slice(0, 4));
+  // Non-text image block projected to plain text placeholder; tool calls folded.
+  assert.deepEqual(first[0], { role: 'user', content: [{ type: 'text', text: '中午炸鸡排' }, { type: 'text', text: '[图片]' }] });
+  assert.match(JSON.stringify(first[1]), /曾调用工具：keep_photo/);
+  assert.equal(first[3]?.role, 'assistant');
+  // Dynamic life context + wake prompt appended strictly at the tail.
+  assert.equal(first[4]?.role, 'user');
+  assert.match(first[4]!.content[0]!.text ?? '', /【今日生活背景】[\s\S]*15:30 逛新番[\s\S]*第一次唤醒/);
+  assert.match(second[4]!.content[0]!.text ?? '', /第二次唤醒/);
+});

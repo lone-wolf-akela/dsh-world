@@ -806,6 +806,10 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
                 return formatLifeContext(lifeStore.read(), today, config.timeZone);
               } catch { return undefined; }
             },
+            homeMessages() {
+              try { return agent.session.deriveMessages(); }
+              catch { return []; }
+            },
             spent: runtime.cfcReflectionSpent,
             excerpt: privateMemoryReader(store.memory, homeId, id => archiveSession(id) && store.channelType(id) !== 'group', partnerAccounts, { diaryDir: options.diaryDir, wikiDir }),
           };

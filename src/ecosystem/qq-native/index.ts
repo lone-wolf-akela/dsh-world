@@ -311,11 +311,31 @@ export interface QqTransport {
   getGroupMemberList?(groupId: string): Promise<Array<{ userId: string; nickname: string; card: string; role: string }>>;
 }
 
+export interface QqPrivateSyncInbound {
+  accountId: string;
+  peerId: string;
+  messageId: string;
+  timeSec: number;
+  segments?: ReadonlyArray<{ type?: string; data?: Record<string, unknown> }>;
+  fallbackText?: string;
+}
+
+export interface QqPrivateSyncOutbound {
+  accountId: string;
+  peerId: string;
+  messageId: string;
+  parts: string | QqPart[];
+  source?: DeliverySource;
+  atMs: number;
+}
+
 /** createBridge 认的那几个选项，通道只用到这几个。 */
 export interface QqTransportOptions {
   wsUrl: string;
   accessToken?: string;
   log(level: string, message: string): void;
+  onState?(state: string): void;
+  onSelfId?(selfId: string): void;
   onGroupMessage?(message: unknown): void;
   onPrivateMessage?(message: unknown): void;
   onNotice?(type: string, notice?: unknown): void;
@@ -362,6 +382,10 @@ export function createQqNativeModule(deps: {
   sessionKey?(sessionId: string): string | undefined;
   partnerMessage?(identity: SpeakerIdentity, text: string, sentAt: number): void;
   partnerSent?(text: string, sentAt: number, proactive: boolean): void;
+  /** Read-only sync hook for verified, deduplicated inbound private messages (raw segments preserved). */
+  onPrivateInbound?(event: QqPrivateSyncInbound): void;
+  /** Read-only sync hook for outbound private messages confirmed sent by the OneBot transport. */
+  onPrivateOutbound?(event: QqPrivateSyncOutbound): void;
   /** Out-of-band chat commands (e.g. `/status`): answered directly on the same channel without entering history. */
   commandReply?(text: string): Promise<string | undefined>;
   config(): QqNativeConfig;
@@ -688,12 +712,24 @@ export function createQqNativeModule(deps: {
     warn: message => deps.logger.warn(message),
   });
 
-  async function sendNow({ kind, target, parts }: Outgoing): Promise<string> {
+  async function sendNow({ kind, target, parts, source }: Outgoing): Promise<string> {
     if (!client) throw new Error('QQ 通道没连上');
     const sent = await (kind === 'group' ? client.sendGroup(target, parts) : client.sendPrivate(target, parts));
     const messageId = sent?.messageId ? String(sent.messageId) : '';
     if (messageId) sentIds.add(messageId);
     stats.sent += 1;
+    if (kind === 'private') {
+      try {
+        deps.onPrivateOutbound?.({
+          accountId: lastSelfId,
+          peerId: target,
+          messageId,
+          parts,
+          source,
+          atMs: Date.now(),
+        });
+      } catch { /* isolate desktop sync hook */ }
+    }
     return messageId;
   }
 
@@ -976,6 +1012,17 @@ export function createQqNativeModule(deps: {
     if (deps.commandReply && !hasAttachmentOrQuote && isStatusCommand(text)) {
       void runCommandReply(isGroup ? 'group' : 'private', conversationId, text);
       return;
+    }
+    if (!isGroup && !message.notice) {
+      try {
+        deps.onPrivateInbound?.({
+          accountId: selfId || lastSelfId,
+          peerId: userId,
+          messageId,
+          timeSec: message.time ?? 0,
+          ...(message.segments ? { segments: message.segments } : { fallbackText: message.text }),
+        });
+      } catch { /* isolate desktop sync hook */ }
     }
     const key = conversationKey(identity);
     const sentAt = new Date((message.time ?? 0) * 1000).getTime();
@@ -1514,6 +1561,16 @@ export function createQqNativeModule(deps: {
         } else if (level === 'warn') deps.logger.warn(line);
         else { stats.lastError = message; deps.logger.error(line); }
       },
+      onState: (state: string) => {
+        if (state === 'online') {
+          void client?.getLoginInfo?.().then(info => {
+            if (info.userId) lastSelfId = info.userId;
+          }).catch(() => {});
+        }
+      },
+      onSelfId: (id: string) => {
+        if (id) lastSelfId = id;
+      },
       // 传输层只交出一条归一化过的消息，形状见 QqIncoming；两边对不上的字段这里本来也不用。
       onGroupMessage: (message: unknown) => deliver(message as QqIncoming),
       onPrivateMessage: (message: unknown) => deliver(message as QqIncoming),
@@ -1543,6 +1600,7 @@ export function createQqNativeModule(deps: {
     const operatorId = notice.operatorId != null ? String(notice.operatorId) : '';
     const messageId = notice.messageId != null ? String(notice.messageId) : '';
     const selfId = String(notice.selfId ?? '');
+    if (selfId) lastSelfId = selfId;
     const subType = notice.subType != null ? String(notice.subType) : '';
     const time = typeof notice.time === 'number' ? notice.time : 0;
     const isGroup = Boolean(groupId);

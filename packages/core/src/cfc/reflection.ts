@@ -1,6 +1,6 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'node:path';
-import type { TokenUsage } from '@deepseek-ai/dsh-llm';
+import type { RequestMessage, TokenUsage } from '@deepseek-ai/dsh-llm';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import type { MemoryService } from '../memory.ts';
 import { decodeRef, fileRef, type MemoryStore } from '../memoryStore.ts';
@@ -26,6 +26,8 @@ export interface ReflectionRoom {
   sessionId?: string;
   identity(): string;
   lifeContext?(): string | undefined;
+  /** Full derived home-session message history (used by proactiveGate to preserve prefix cache). */
+  homeMessages?(): readonly RequestMessage[];
   memory: Pick<MemoryService, 'find' | 'read'> & Partial<Pick<MemoryService, 'catalogs'>>;
   excerpt(ref: string): string | undefined;
   allowed(): boolean;

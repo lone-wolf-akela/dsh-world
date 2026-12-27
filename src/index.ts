@@ -30,6 +30,8 @@ import { isWeather, WEATHERS } from './cottage/life.ts';
 import { createBalcony, type Balcony } from './ecosystem/bridge/balcony.ts';
 import { createBridge, type Bridge } from './ecosystem/bridge/bridge.ts';
 import { bridgeRoute, compactRoute } from './ecosystem/bridge/route.ts';
+import { createDesktopSync, type DesktopSyncLogEntry, type DesktopSyncModule } from './ecosystem/desktop-sync/index.ts';
+import { desktopSyncRoute } from './ecosystem/desktop-sync/route.ts';
 import { createOfficialCua, cuaToolRefusal, isCuaPtcModeReminder, isExternalChannelTurn, type OfficialCuaState } from './ecosystem/computer/cua.ts';
 import { localCuaGuidance } from './ecosystem/computer/cuaGuidance.ts';
 import { createComputerModule, foregroundSupported, moduleLimits, type ComputerModule } from './ecosystem/computer/index.ts';
@@ -65,6 +67,29 @@ export const Config = z.object({
     title: z.string().default('阳台'),
     contextMessages: z.number().default(6),
   }).default({ token: '', title: '阳台', contextMessages: 6 }),
+  desktopSync: z.object({
+    enabled: z.boolean().default(false),
+    host: z.string().default('127.0.0.1'),
+    port: z.number().default(17861),
+    path: z.string().default('/edea/v1'),
+    key: z.string().default(''),
+    keyFile: z.string().default(''),
+    botQQ: z.string().default(''),
+    ownerQQ: z.string().default(''),
+    allowedIps: z.array(z.string()).default([]),
+    maxConnections: z.number().default(4),
+  }).default({
+    enabled: false,
+    host: '127.0.0.1',
+    port: 17861,
+    path: '/edea/v1',
+    key: '',
+    keyFile: '',
+    botQQ: '',
+    ownerQQ: '',
+    allowedIps: [],
+    maxConnections: 4,
+  }).description('桌面伴侣只读 WebSocket 同步服务（协议 v1）'),
   qqNative: z.object({
     wsUrl: z.string().default('ws://127.0.0.1:3003'),
     accessToken: z.string().default(''),
@@ -313,6 +338,80 @@ export function apply(ctx: Context, config: Config): void {
 
       let qqChannels: ReturnType<typeof createChannelSessions> | undefined;
       let unregisterQqNews: (() => void) | undefined;
+      let desktopSync: DesktopSyncModule | undefined;
+      let unsubscribeDesktopSyncCfc: (() => void) | undefined;
+      let desktopSyncStartError: string | null = null;
+      const desktopSyncBootLogs: DesktopSyncLogEntry[] = [];
+      let desktopSyncBootLogId = 1;
+      function recordDesktopSyncBootLog(level: 'info' | 'warn' | 'error', kind: DesktopSyncLogEntry['kind'], summary: string): void {
+        desktopSyncBootLogs.push({ id: desktopSyncBootLogId++, at: new Date().toISOString(), level, kind, summary });
+        if (desktopSyncBootLogs.length > 100) desktopSyncBootLogs.splice(0, desktopSyncBootLogs.length - 100);
+      }
+      const unregisterDesktopSync = webServer.register(
+        desktopSyncRoute(prefix, config.allowedHosts, {
+          view: () => ({
+            enabled: config.desktopSync?.enabled === true,
+            running: Boolean(core.life() && power.running()),
+            status: desktopSync?.status() ?? null,
+            startError: desktopSyncStartError,
+            logs: desktopSync ? desktopSync.logs() : [...desktopSyncBootLogs].reverse(),
+          }),
+          simulate: (role, text) => {
+            if (!desktopSync) throw new Error('桌面同步服务未运行');
+            return desktopSync.simulateMessage(role, text);
+          },
+          clearLogs: () => {
+            desktopSync?.clearLogs();
+            desktopSyncBootLogs.length = 0;
+          },
+        }),
+      );
+      lifeCtx.effect(() => () => unregisterDesktopSync(), 'dsh-world desktop-sync route');
+      async function startDesktopSync(): Promise<void> {
+        const dsCfg = config.desktopSync;
+        if (!dsCfg?.enabled || desktopSync) return;
+        desktopSyncStartError = null;
+        const sync = createDesktopSync({
+          config: dsCfg,
+          log: (level, message) => {
+            if (level === 'error') lifeCtx.logger.error(message);
+            else if (level === 'warn') lifeCtx.logger.warn(message);
+            else lifeCtx.logger.info(message);
+          },
+        });
+        const unsubscribe = core.cfcController?.subscribeState(sample => sync.updateState(sample));
+        sync.updateState(core.cfcController?.currentState());
+        try {
+          await sync.start();
+          if (core.isDisposed() || hostAbort.signal.aborted) {
+            unsubscribe?.();
+            await sync.stop();
+            return;
+          }
+          desktopSync = sync;
+          unsubscribeDesktopSyncCfc = unsubscribe;
+          desktopSyncStartError = null;
+          faults.clear('desktop-sync');
+        } catch (error) {
+          unsubscribe?.();
+          try { await sync.stop(); } catch { /* ignore */ }
+          const detail = errorText(error);
+          desktopSyncStartError = detail;
+          recordDesktopSyncBootLog('error', 'lifecycle', `启动失败：${detail}`);
+          const msg = `桌面同步服务未启动：${detail}`;
+          faults.set('desktop-sync', msg);
+          lifeCtx.logger.warn(msg);
+        }
+      }
+      async function stopDesktopSync(): Promise<void> {
+        unsubscribeDesktopSyncCfc?.();
+        unsubscribeDesktopSyncCfc = undefined;
+        const currentSync = desktopSync;
+        desktopSync = undefined;
+        desktopSyncStartError = null;
+        try { await currentSync?.stop(); } catch { /* ignore */ }
+        faults.clear('desktop-sync');
+      }
       async function startQqNative(current: LifeRuntime): Promise<void> {
         const q: NonNullable<WorldConfig['qqNative']> = config.qqNative ?? {};
         if (qqNative || !power.qqEnabled()) return;
@@ -326,6 +425,8 @@ export function apply(ctx: Context, config: Config): void {
             roomDir: options.roomDir, isHome: id => current.isHome(id), sessionKey: id => store.channelKey(id),
             partnerMessage(identity, text, at) { if (core.life() === current) current.contact?.receive(identity, text, at); },
             partnerSent(text, at, proactive) { if (core.life() === current) current.contact?.sent('QQ', text, at, proactive); },
+            onPrivateInbound: event => desktopSync?.publishInbound(event),
+            onPrivateOutbound: event => desktopSync?.publishOutbound(event),
             commandReply,
             async wakeForQzone() {
               if (core.life() !== current || !power.running() || !power.qqEnabled() || !current.cfcCanWake()) return false;
@@ -577,7 +678,17 @@ export function apply(ctx: Context, config: Config): void {
                 ? { id: 'balcony', label: '阳台', state: 'offline', detail: '监听中，无客户端连接' }
                 : { id: 'balcony', label: '阳台', state: 'offline', ...(bal?.lastError ? { detail: bal.lastError } : {}) };
 
-          return [qqEntry, wxEntry, balEntry];
+          const ds = desktopSync?.status();
+          const dsErr = desktopSyncStartError || ds?.lastError || undefined;
+          const desktopSyncEntry: ChannelStatusEntry = !config.desktopSync?.enabled
+            ? { id: 'desktop-sync', label: '桌面同步', state: 'unconfigured', detail: '未启用' }
+            : ds?.serving && ds.connections > 0
+              ? { id: 'desktop-sync', label: '桌面同步', state: 'connected', detail: `${ds.connections} 个客户端连接` }
+              : ds?.serving
+                ? { id: 'desktop-sync', label: '桌面同步', state: 'offline', detail: '监听中，无客户端连接' }
+                : { id: 'desktop-sync', label: '桌面同步', state: 'offline', ...(dsErr ? { detail: dsErr } : {}) };
+
+          return [qqEntry, wxEntry, balEntry, desktopSyncEntry];
         },
         extraFaults: () => [
           ...(adapter?.status().error ? [`微信适配器：${adapter.status().error}`] : []),
@@ -707,6 +818,7 @@ export function apply(ctx: Context, config: Config): void {
           if (power.wechatEnabled()) await startWechat(runtime);
           if (power.qqEnabled()) await startQqNative(runtime);
           if (power.telegramEnabled()) await startTelegram(runtime);
+          await startDesktopSync();
           if (core.isDisposed() || hostAbort.signal.aborted) return;
           reconcileComputer();
           reconcileInbox();
@@ -718,6 +830,7 @@ export function apply(ctx: Context, config: Config): void {
           bridge?.stop();
           const closingWechat = stopWechat();
           const closingBalcony = runBalconyOp(() => stopBalcony());
+          const closingDesktopSync = stopDesktopSync();
           stopQqNative();
           stopTelegram();
           const hadComputer = computer !== undefined;
@@ -726,7 +839,7 @@ export function apply(ctx: Context, config: Config): void {
           stopCottage();
           senses.stop();
           bridge = undefined;
-          await Promise.all([closingWechat, closingBalcony]);
+          await Promise.all([closingWechat, closingBalcony, closingDesktopSync]);
         },
       };
     },

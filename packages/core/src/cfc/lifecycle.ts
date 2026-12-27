@@ -41,6 +41,7 @@ interface Options {
   claim(point: ActivePoint, signal: AbortSignal): boolean;
   fault(error: unknown): void;
   observe?(point: Point, signal: AbortSignal): void;
+  onState?(point: Point, kind: 'start' | 'tick' | 'commit' | 'rebase'): void;
   reflection?: {
     expressed(): string | undefined;
     waiting(): boolean;
@@ -87,6 +88,11 @@ export function createWorldClock(options: Options) {
     return Object.freeze({ ts: effectiveTs, ...engine.probe(effectiveTs, undefined, undefined, running, probeCtx) });
   }
 
+  function emitState(point: Point | undefined, kind: 'start' | 'tick' | 'commit' | 'rebase') {
+    if (!point || !options.onState) return;
+    try { options.onState(point, kind); } catch { /* isolate state observer */ }
+  }
+
   function save(stoppedAt?: Point) {
     options.save({ worldId, weightsId, anchor: engine.dumpState(), afterEvent, considered, stoppedAt,
       ...(recentThoughts.length && { recentThoughts }) });
@@ -100,6 +106,7 @@ export function createWorldClock(options: Options) {
         const point = current = read(now(), true);
         options.observe?.(point, owner.signal);
         if (point !== current) return; // Receipt reconciliation may have replaced the anchor.
+        emitState(point, 'tick');
         if (point.blocked_by) deferred = !!point.defer_reflection;
         if (point.action === 'reflection') {
           if (epoch(point.ts) >= reflectionBackoffUntil && options.reflection?.ready()) {
@@ -151,6 +158,7 @@ export function createWorldClock(options: Options) {
       reflectionBackoffUntil = 0;
       lastTs = ts;
       current = sample;
+      emitState(sample, 'commit');
       return true;
     } catch (error) {
       engine.loadState(previous);
@@ -212,6 +220,7 @@ export function createWorldClock(options: Options) {
           current = read(ts, true);
           save();
           run = new AbortController();
+          emitState(current, 'start');
           schedule(run);
           return run.signal;
         }
@@ -237,6 +246,7 @@ export function createWorldClock(options: Options) {
       // probe already uses now - lastEventTs. Adding offlineMs here would double count it.
       current = point;
       run = new AbortController();
+      emitState(current, 'start');
       schedule(run);
       return run.signal;
     },
@@ -285,6 +295,7 @@ export function createWorldClock(options: Options) {
         afterEvent = undefined;
         save();
         current = point;
+        emitState(point, 'rebase');
         return true;
       } catch (error) {
         afterEvent = reference;

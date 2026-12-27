@@ -92,6 +92,19 @@ export interface WorldConfig {
   bridge?: boolean;
   /** Independent balcony WebSocket channel (`src/ecosystem/bridge/balcony.ts`). */
   balcony?: { token?: string; title?: string; contextMessages?: number };
+  /** Read-only WebSocket sync server for the desktop companion client (`src/ecosystem/desktop-sync/`). */
+  desktopSync?: {
+    enabled?: boolean;
+    host?: string;
+    port?: number;
+    path?: string;
+    key?: string;
+    keyFile?: string;
+    botQQ?: string;
+    ownerQQ?: string;
+    allowedIps?: string[];
+    maxConnections?: number;
+  };
   /** Local audio analysis environment and optional music root. */
   listen?: {
     python?: string; ffmpeg?: string; demucsPython?: string; musicDir?: string;

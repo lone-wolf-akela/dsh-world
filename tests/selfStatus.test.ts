@@ -28,6 +28,12 @@ test('resolveProbeTarget maps google and deepseek endpoints with env keys', () =
   assert.equal(google.headers['x-goog-api-key'], 'gm-secret');
   assert.equal(google.hasKey, true);
 
+  const argon = resolveProbeTarget('google-vertex-argon', undefined, { GEMINI_API_KEY: 'gm-argon' });
+  assert.ok('url' in argon);
+  assert.equal(argon.url, 'https://generativelanguage.googleapis.com/v1beta/models');
+  assert.equal(argon.headers['x-goog-api-key'], 'gm-argon');
+  assert.equal(argon.hasKey, true);
+
   const deepseek = resolveProbeTarget('deepseek-official', undefined, { DEEPSEEK_API_KEY: 'ds-secret' });
   assert.ok('url' in deepseek);
   assert.equal(deepseek.url, 'https://api.deepseek.com/models');
