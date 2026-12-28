@@ -1600,7 +1600,13 @@ test('Console top tabs include 桌面同步 with status, simulate form, and logs
   }));
   assert.match(viewText, /桌面同步/);
   const dsText = text(tested.DesktopSync({ zone: 'Asia/Shanghai', tick: 0, running: true, name: '伊蒂娅' }));
-  assert.match(dsText, /桌面同步（协议 v1）/);
+  assert.match(dsText, /桌面同步（协议 v1\.1）/);
+  assert.match(dsText, /当前活动状态/);
+  assert.match(dsText, /模拟推送活动状态（Debug）/);
+  assert.match(dsText, /待机 \(idle\)/);
+  assert.match(dsText, /对话思考 \(thinking\)/);
+  assert.match(dsText, /执行工具 \(working\)/);
+  assert.match(dsText, /自主思考 \(autonomous\)/);
   assert.match(dsText, /模拟发送 QQ 消息（测试数据流）/);
   assert.match(dsText, /用户（user）/);
   assert.match(dsText, /伊蒂娅（edea）/);

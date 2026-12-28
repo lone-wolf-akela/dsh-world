@@ -21,6 +21,7 @@ import {
   extractOutboundPlainText,
   extractSingleRawHeader,
   formatSyncMessageId,
+  isDesktopSyncActivity,
   isIpAllowed,
   normalizePlainText,
   parseClientMessage,
@@ -30,12 +31,13 @@ import {
   serializeState,
   validateSyncConfig,
   verifySharedKey,
+  type DesktopSyncActivity,
   type RawDesktopSyncConfig,
   type SyncStateSnapshot,
   type ValidatedDesktopSyncConfig,
 } from './protocol.ts';
 
-export type { RawDesktopSyncConfig, SyncStateSnapshot } from './protocol.ts';
+export type { DesktopSyncActivity, RawDesktopSyncConfig, SyncStateSnapshot } from './protocol.ts';
 
 export interface DesktopSyncClientInfo {
   id: string;
@@ -76,6 +78,12 @@ export interface DesktopSyncSimulateResult {
   deliveredTo: number;
 }
 
+export interface DesktopSyncSimulateStateResult {
+  at: string;
+  state: SyncStateSnapshot;
+  deliveredTo: number;
+}
+
 export interface DesktopSyncStatus {
   serving: boolean;
   ready: boolean;
@@ -92,6 +100,8 @@ export interface DesktopSyncStatus {
   simulatedMessages: number;
   lastError: string | null;
   currentState: (SyncStateSnapshot & { updatedAt: string | null }) | null;
+  activeCounts: { working: number; thinking: number; autonomous: number };
+  debugActivity: DesktopSyncActivity | null;
   clients: DesktopSyncClientInfo[];
 }
 
@@ -204,8 +214,24 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
   const clients = new Set<ClientConn>();
   const seenIds = new Set<string>();
   const logEntries: DesktopSyncLogEntry[] = [];
+  const activeWorking = new Set<string>();
+  const activeThinking = new Set<string>();
+  const activeAutonomous = new Set<string>();
+  let debugActivity: DesktopSyncActivity | null = null;
   let nextLogId = 1;
   let nextClientSeq = 1;
+
+  function activitySet(kind: 'working' | 'thinking' | 'autonomous'): Set<string> {
+    return kind === 'working' ? activeWorking : kind === 'thinking' ? activeThinking : activeAutonomous;
+  }
+
+  function computeActivity(): DesktopSyncActivity {
+    if (debugActivity !== null) return debugActivity;
+    if (activeWorking.size > 0) return 'working';
+    if (activeThinking.size > 0) return 'thinking';
+    if (activeAutonomous.size > 0) return 'autonomous';
+    return 'idle';
+  }
 
   let lastValidV: number | null = null;
   let lastValidA: number | null = null;
@@ -323,9 +349,13 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     return client.seq;
   }
 
-  function broadcastState(state: SyncStateSnapshot, atIso: string): void {
-    lastBroadcast = { sleeping: state.sleeping, v: state.v, a: state.a };
-    lastVaBroadcastAt = now();
+  function broadcastState(
+    state: SyncStateSnapshot,
+    atIso: string,
+    options: { updateVaAt?: boolean } = {},
+  ): number {
+    lastBroadcast = { sleeping: state.sleeping, v: state.v, a: state.a, activity: state.activity };
+    if (options.updateVaAt !== false) lastVaBroadcastAt = now();
     let delivered = 0;
     for (const client of [...clients]) {
       const seq = nextSeq(client);
@@ -339,8 +369,19 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     appendLog(
       'info',
       'state',
-      `状态更新 sleeping=${state.sleeping} v=${state.v === null ? 'null' : state.v} a=${state.a === null ? 'null' : state.a}（送达 ${delivered} 个客户端）`,
+      `状态更新 sleeping=${state.sleeping} v=${state.v === null ? 'null' : state.v} a=${state.a === null ? 'null' : state.a} activity=${state.activity}（送达 ${delivered} 个客户端）`,
     );
+    return delivered;
+  }
+
+  function syncActivityIfChanged(): void {
+    if (!readyState) return;
+    const nextActivity = computeActivity();
+    if (readyState.activity === nextActivity) return;
+    const atIso = new Date(now()).toISOString();
+    readyState = { ...readyState, activity: nextActivity };
+    readyStateUpdatedAt = atIso;
+    broadcastState(readyState, atIso, { updateVaAt: false });
   }
 
   function broadcastMessage(id: string, role: 'user' | 'edea', text: string, atIso: string): number {
@@ -580,6 +621,10 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
       boundPort = 0;
       cfg = undefined;
       seenIds.clear();
+      activeWorking.clear();
+      activeThinking.clear();
+      activeAutonomous.clear();
+      debugActivity = null;
       if (wasServing) appendLog('info', 'lifecycle', '服务已停止监听');
       if (activeWss) {
         await new Promise<void>(resolve => activeWss.close(() => resolve()));
@@ -600,7 +645,8 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
       const a = sanitizeAxis(sample.arousal, lastValidA);
       lastValidV = v;
       lastValidA = a;
-      const next: SyncStateSnapshot = { sleeping: Boolean(sample.sleeping), v, a };
+      const activity = computeActivity();
+      const next: SyncStateSnapshot = { sleeping: Boolean(sample.sleeping), v, a, activity };
       const hadReady = readyState !== undefined;
       readyState = next;
       readyStateUpdatedAt = new Date(now()).toISOString();
@@ -608,12 +654,29 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
       const prev = lastBroadcast;
       const sleepingChanged = !prev || next.sleeping !== prev.sleeping;
       const vaChanged = !prev || next.v !== prev.v || next.a !== prev.a;
+      const activityChanged = !prev || next.activity !== prev.activity;
       const isDiscrete = sample.kind !== 'tick';
       const tickDue = !isDiscrete && now() - lastVaBroadcastAt >= vaTickIntervalMs;
 
-      if (!hadReady || sleepingChanged || (isDiscrete && vaChanged) || (tickDue && vaChanged)) {
-        broadcastState(next, readyStateUpdatedAt);
+      if (!hadReady || sleepingChanged || activityChanged || (isDiscrete && vaChanged) || (tickDue && vaChanged)) {
+        broadcastState(next, readyStateUpdatedAt, { updateVaAt: !hadReady || vaChanged });
       }
+    },
+
+    beginActivity(kind: 'working' | 'thinking' | 'autonomous', token: string): void {
+      if (stopped || !token) return;
+      const clearedDebug = debugActivity !== null;
+      if (clearedDebug) debugActivity = null;
+      const set = activitySet(kind);
+      const added = !set.has(token);
+      set.add(token);
+      if (added || clearedDebug) syncActivityIfChanged();
+    },
+
+    endActivity(kind: 'working' | 'thinking' | 'autonomous', token: string): void {
+      if (stopped || !token) return;
+      const removed = activitySet(kind).delete(token);
+      if (removed) syncActivityIfChanged();
     },
 
     publishInbound(event: QqPrivateSyncInbound): void {
@@ -661,6 +724,26 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
       return { id, role, at, text, deliveredTo };
     },
 
+    simulateActivity(activity: DesktopSyncActivity): DesktopSyncSimulateStateResult {
+      if (stopped || !httpServer || !cfg) {
+        throw new Error('桌面同步服务未运行');
+      }
+      if (!readyState) {
+        throw new Error('作息状态尚未就绪，暂不能推送 state');
+      }
+      if (!isDesktopSyncActivity(activity)) {
+        throw new Error('activity 必须是 idle、thinking、working 或 autonomous');
+      }
+      debugActivity = activity === 'idle' ? null : activity;
+      const effective = computeActivity();
+      const at = new Date(now()).toISOString();
+      readyState = { ...readyState, activity: effective };
+      readyStateUpdatedAt = at;
+      const deliveredTo = broadcastState(readyState, at, { updateVaAt: false });
+      appendLog('info', 'simulate', `手动模拟活动状态 activity=${effective}（请求=${activity}，送达 ${deliveredTo} 个客户端）`);
+      return { at, state: { ...readyState }, deliveredTo };
+    },
+
     logs(): DesktopSyncLogEntry[] {
       return [...logEntries].reverse();
     },
@@ -688,6 +771,12 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
         simulatedMessages,
         lastError,
         currentState: readyState ? { ...readyState, updatedAt: readyStateUpdatedAt } : null,
+        activeCounts: {
+          working: activeWorking.size,
+          thinking: activeThinking.size,
+          autonomous: activeAutonomous.size,
+        },
+        debugActivity,
         clients: [...clients].map(client => ({
           id: client.id,
           remoteAddress: client.remoteAddress,

@@ -30,6 +30,7 @@ import { isWeather, WEATHERS } from './cottage/life.ts';
 import { createBalcony, type Balcony } from './ecosystem/bridge/balcony.ts';
 import { createBridge, type Bridge } from './ecosystem/bridge/bridge.ts';
 import { bridgeRoute, compactRoute } from './ecosystem/bridge/route.ts';
+import { attachDesktopSyncActivity } from './ecosystem/desktop-sync/activity.ts';
 import { createDesktopSync, type DesktopSyncLogEntry, type DesktopSyncModule } from './ecosystem/desktop-sync/index.ts';
 import { desktopSyncRoute } from './ecosystem/desktop-sync/route.ts';
 import { createOfficialCua, cuaToolRefusal, isCuaPtcModeReminder, isExternalChannelTurn, type OfficialCuaState } from './ecosystem/computer/cua.ts';
@@ -340,6 +341,7 @@ export function apply(ctx: Context, config: Config): void {
       let unregisterQqNews: (() => void) | undefined;
       let desktopSync: DesktopSyncModule | undefined;
       let unsubscribeDesktopSyncCfc: (() => void) | undefined;
+      let detachDesktopSyncActivity: (() => void) | undefined;
       let desktopSyncStartError: string | null = null;
       const desktopSyncBootLogs: DesktopSyncLogEntry[] = [];
       let desktopSyncBootLogId = 1;
@@ -359,6 +361,10 @@ export function apply(ctx: Context, config: Config): void {
           simulate: (role, text) => {
             if (!desktopSync) throw new Error('桌面同步服务未运行');
             return desktopSync.simulateMessage(role, text);
+          },
+          simulateActivity: activity => {
+            if (!desktopSync) throw new Error('桌面同步服务未运行');
+            return desktopSync.simulateActivity(activity);
           },
           clearLogs: () => {
             desktopSync?.clearLogs();
@@ -390,6 +396,15 @@ export function apply(ctx: Context, config: Config): void {
           }
           desktopSync = sync;
           unsubscribeDesktopSyncCfc = unsubscribe;
+          detachDesktopSyncActivity = attachDesktopSyncActivity({
+            ctx: lifeCtx,
+            botQQ: (dsCfg.botQQ ?? '').trim(),
+            ownerQQ: (dsCfg.ownerQQ ?? '').trim(),
+            isHome: id => core.isHome(id),
+            inWorld: inWorldSession,
+            cfcController: core.cfcController,
+            sync,
+          });
           desktopSyncStartError = null;
           faults.clear('desktop-sync');
         } catch (error) {
@@ -404,6 +419,8 @@ export function apply(ctx: Context, config: Config): void {
         }
       }
       async function stopDesktopSync(): Promise<void> {
+        detachDesktopSyncActivity?.();
+        detachDesktopSyncActivity = undefined;
         unsubscribeDesktopSyncCfc?.();
         unsubscribeDesktopSyncCfc = undefined;
         const currentSync = desktopSync;

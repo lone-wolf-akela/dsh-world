@@ -6,7 +6,14 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { jsonObject, knownHost, readBody, sendJson, type JsonResult } from 'dsh-world-core/internal/http';
-import type { DesktopSyncLogEntry, DesktopSyncSimulateResult, DesktopSyncStatus } from './index.ts';
+import type {
+  DesktopSyncActivity,
+  DesktopSyncLogEntry,
+  DesktopSyncSimulateResult,
+  DesktopSyncSimulateStateResult,
+  DesktopSyncStatus,
+} from './index.ts';
+import { isDesktopSyncActivity } from './protocol.ts';
 
 export const WRITE_HEADER = 'x-dsh-world';
 const MAX_BODY_BYTES = 32 * 1024;
@@ -32,6 +39,7 @@ export function desktopSyncRoute(
   deps: {
     view: () => DesktopSyncConsoleView;
     simulate: (role: 'user' | 'edea', text: string) => DesktopSyncSimulateResult;
+    simulateActivity: (activity: DesktopSyncActivity) => DesktopSyncSimulateStateResult;
     clearLogs: () => void;
   },
 ) {
@@ -62,6 +70,27 @@ export function desktopSyncRoute(
         if (path === '/clear-logs') {
           deps.clearLogs();
           sendJson(res, ok());
+          return;
+        }
+        if (path === '/simulate-activity') {
+          let body: Record<string, unknown> | undefined;
+          try {
+            body = jsonObject(await readBody(req, MAX_BODY_BYTES));
+          } catch (error) {
+            sendJson(res, bad(error instanceof Error ? error.message : String(error)));
+            return;
+          }
+          const activity = body?.activity;
+          if (!isDesktopSyncActivity(activity)) {
+            sendJson(res, bad("activity 必须是 'idle'、'thinking'、'working' 或 'autonomous'"));
+            return;
+          }
+          try {
+            const result = deps.simulateActivity(activity);
+            sendJson(res, ok({ ok: true, ...result }));
+          } catch (error) {
+            sendJson(res, bad(error instanceof Error ? error.message : String(error)));
+          }
           return;
         }
         if (path === '/simulate') {

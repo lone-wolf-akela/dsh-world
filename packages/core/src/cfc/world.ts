@@ -23,6 +23,11 @@ import { createCfcTrail, readTrailSeed } from './trail.ts';
 import { parseRole, type Turn } from './turn.ts';
 
 export type CfcFaultSlot = 'clock' | 'start' | 'stop' | 'event' | 'sample' | 'scorer' | 'delivery' | 'recovery' | 'dream' | 'reflection' | 'voiceArchive';
+export interface CfcActivityEvent {
+  phase: 'begin' | 'end';
+  token: string;
+  source: 'reflection' | 'proactive';
+}
 export type CfcStateSampleKind = 'start' | 'tick' | 'commit' | 'rebase' | 'sleep-window';
 export interface CfcStateSample {
   ts: string;
@@ -68,6 +73,7 @@ interface Options {
   thresholds?: CfcThresholds;
   history?: ReturnType<typeof createCfcHistory>;
   onState?: (sample: CfcStateSample) => void;
+  onActivity?: (event: CfcActivityEvent) => void;
   fault(code: CfcFaultSlot): void;
   healthy?(slot?: CfcFaultSlot): void;
 }
@@ -169,6 +175,22 @@ export function createWorldCfc(options: Options) {
     };
     applyDreamVersion(dreamState?.active);
     const active = new Map<string, Active>();
+    const activeAutonomous = new Map<string, 'reflection' | 'proactive'>();
+    let reflectionSeq = 0;
+    const beginAutonomous = (token: string, source: 'reflection' | 'proactive') => {
+      if (activeAutonomous.has(token)) return;
+      activeAutonomous.set(token, source);
+      try { options.onActivity?.({ phase: 'begin', token, source }); } catch { /* isolate activity observer */ }
+    };
+    const endAutonomous = (token: string) => {
+      const source = activeAutonomous.get(token);
+      if (!source) return;
+      activeAutonomous.delete(token);
+      try { options.onActivity?.({ phase: 'end', token, source }); } catch { /* isolate activity observer */ }
+    };
+    const endAllAutonomous = () => {
+      for (const token of [...activeAutonomous.keys()]) endAutonomous(token);
+    };
     const triggerThoughts = new Map<string, string[]>();
     const settlingSent = new Set<string>();
     const pendingSentTriggers = new Map<string, () => void>();
@@ -346,6 +368,7 @@ export function createWorldCfc(options: Options) {
       const channel: ObserveChannel = rawChannel === 'alarm' && input.toPartner ? 'partner' : rawChannel;
       const priority: 'high' | 'low' = (channel === 'partner' || channel === 'proactive') ? 'high' : 'low';
       const triggerId = input.triggerId;
+      if (triggerId) endAutonomous(`cfc-proactive:${triggerId}`);
       const settleFallback = triggerId ? () => { commitTriggerSent(triggerId); } : undefined;
       if (triggerId && settleFallback) pendingSentTriggers.set(triggerId, settleFallback);
 
@@ -552,6 +575,7 @@ export function createWorldCfc(options: Options) {
       const call = AbortSignal.any([signal, controller.signal, AbortSignal.timeout(90_000)]);
       const revision = ledger.revision();
       let release: (() => void) | undefined;
+      let reflectToken: string | undefined;
       try {
         const room = options.reflection?.();
         if (!scorerActive || !room) return;
@@ -559,6 +583,8 @@ export function createWorldCfc(options: Options) {
           release = room.begin(call);
           if (!release) return;
         }
+        reflectToken = `cfc-reflect:${++reflectionSeq}`;
+        beginAutonomous(reflectToken, 'reflection');
         history.record(point, 'reflection_trigger', true);
         const current = () => !call.aborted && ledger.revision() === revision && !ledger.pending();
         const anchor = engine.dumpState();
@@ -612,6 +638,7 @@ export function createWorldCfc(options: Options) {
       } catch {
         if (!signal.aborted && !controller.signal.aborted) options.fault('reflection');
       } finally {
+        if (reflectToken) endAutonomous(reflectToken);
         if (thinking === controller) thinking = undefined;
         release?.();
       }
@@ -634,6 +661,7 @@ export function createWorldCfc(options: Options) {
       if (!attempt) return false;
       active.set(attempt.triggerId, { attempt, room });
       reservations.set(attempt.turnId, attempt.id);
+      beginAutonomous(`cfc-proactive:${attempt.triggerId}`, 'proactive');
       // Defer model admission until the clock has returned and recorded its considered point.
       queueMicrotask(() => {
         void (async () => {
@@ -705,6 +733,7 @@ export function createWorldCfc(options: Options) {
                     gateBackoffUntil = Date.now() + 5 * 60_000;
                   }
                   try { ledger.cancelBeforeDispatch(attempt.id, signal, apply); } catch { options.fault('delivery'); }
+                  endAutonomous(`cfc-proactive:${attempt.triggerId}`);
                   active.delete(attempt.triggerId); reservations.delete(attempt.turnId); triggerThoughts.delete(attempt.triggerId);
                   return;
                 } finally {
@@ -719,6 +748,7 @@ export function createWorldCfc(options: Options) {
             }
           } catch { options.fault('delivery'); }
           try { ledger.cancelBeforeDispatch(attempt.id, signal, apply); } catch { options.fault('delivery'); }
+          endAutonomous(`cfc-proactive:${attempt.triggerId}`);
           active.delete(attempt.triggerId); reservations.delete(attempt.turnId); triggerThoughts.delete(attempt.triggerId);
         })();
       });
@@ -756,6 +786,7 @@ export function createWorldCfc(options: Options) {
       observed?: { pulse?: AffectPulse; expectsReply?: boolean; reachImpulse?: number; fromObserver?: boolean },
     ): { action: 'expression' | 'followup' | 'recall' } | undefined {
       pendingSentTriggers.delete(triggerId);
+      endAutonomous(`cfc-proactive:${triggerId}`);
       const entry = active.get(triggerId);
       if (!entry) return undefined;
       const { attempt } = entry;
@@ -798,6 +829,7 @@ export function createWorldCfc(options: Options) {
 
     function settleTrigger(triggerId: string, outcome: 'sent' | 'silent' | 'cancelled'): void {
       pendingSentTriggers.delete(triggerId);
+      endAutonomous(`cfc-proactive:${triggerId}`);
       if (outcome === 'sent') {
         commitTriggerSent(triggerId);
         return;
@@ -835,7 +867,7 @@ export function createWorldCfc(options: Options) {
         lastWaitAnchor = undefined;
       }
     };
-    return { engine, clock, ledger, owner, apply, startTrigger, settleTrigger, cancelTrigger, flushPendingSentTriggers, dream,
+    return { engine, clock, ledger, owner, apply, startTrigger, settleTrigger, cancelTrigger, flushPendingSentTriggers, endAllAutonomous, dream,
       pendingThoughtBlock, previewInput, observeOutput, onPartnerArrived,
       interrupt: () => { thinking?.abort(); gating?.abort(); observing?.abort(); observingPriority = undefined; } };
   }
@@ -849,6 +881,7 @@ export function createWorldCfc(options: Options) {
       const current = run;
       run = undefined;
       try { current?.flushPendingSentTriggers(); } catch { options.fault('delivery'); }
+      try { current?.endAllAutonomous(); } catch { /* ignore */ }
       try {
         current?.clock.stop();
         history.record(current?.clock.snapshot().current, 'stop', true);

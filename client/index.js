@@ -3144,6 +3144,8 @@ function createEcosystemConsole(c) {
       var textState = useState(''), simText = textState[0], setSimText = textState[1]
       var simBusyState = useState(false), simBusy = simBusyState[0], setSimBusy = simBusyState[1]
       var simMsgState = useState(''), simMsg = simMsgState[0], setSimMsg = simMsgState[1]
+      var actBusyState = useState(false), actBusy = actBusyState[0], setActBusy = actBusyState[1]
+      var actMsgState = useState(''), actMsg = actMsgState[0], setActMsg = actMsgState[1]
       var logMsgState = useState(''), logMsg = logMsgState[0], setLogMsg = logMsgState[1]
       var clearBusyState = useState(false), clearBusy = clearBusyState[0], setClearBusy = clearBusyState[1]
       var loadRef = useRef(null)
@@ -3198,6 +3200,19 @@ function createEcosystemConsole(c) {
         }, failedTo(setSimMsg)).then(function () { setSimBusy(false) })
       }
 
+      function sendSimActivity(activity, label) {
+        setActBusy(true); setActMsg('')
+        dsPost('simulate-activity', { activity: activity }).then(function (res) {
+          var delivered = res && typeof res.deliveredTo === 'number' ? res.deliveredTo : 0
+          var actual = (res && res.state && res.state.activity) || activity
+          setActMsg(delivered > 0
+            ? '已推送状态 ' + label + '（实际=' + actual + '，送达 ' + delivered + ' 个客户端）'
+            : '已切换状态 ' + label + '（实际=' + actual + '，当前无在线客户端）')
+          if (loadRef.current) loadRef.current()
+          else fetchStatus()
+        }, failedTo(setActMsg)).then(function () { setActBusy(false) })
+      }
+
       function clearLogs() {
         setClearBusy(true); setLogMsg('')
         dsPost('clear-logs', {}).then(function () {
@@ -3240,6 +3255,15 @@ function createEcosystemConsole(c) {
         : '尚无有效快照（握手返回 503）'
 
       var allowList = list(status && status.allowedIps)
+      var actLabels = { idle: '待机 (idle)', thinking: '对话思考 (thinking)', working: '执行工具 (working)', autonomous: '自主思考 (autonomous)' }
+      var curAct = (curState && curState.activity) || 'idle'
+      var debugAct = status && status.debugActivity
+      var activeCounts = status && status.activeCounts
+      var activityText = curState
+        ? ((actLabels[curAct] || curAct)
+          + (debugAct ? '（Debug 覆盖）' : '')
+          + (activeCounts ? ' · 并发 w=' + activeCounts.working + '/t=' + activeCounts.thinking + '/a=' + activeCounts.autonomous : ''))
+        : '—'
       var countsText = status
         ? ('状态 ' + (status.sentStates || 0)
           + ' / 消息 ' + (status.sentMessages || 0)
@@ -3248,7 +3272,7 @@ function createEcosystemConsole(c) {
         : '—'
 
       return h('div', { className: 'dw-pane' },
-        h(Card, { title: '桌面同步（协议 v1）', delay: 80 }, [
+        h(Card, { title: '桌面同步（协议 v1.1）', delay: 80 }, [
           h('div', { key: 'head', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 } }, [
             h('span', { key: 'st', className: 'dw-big ' + headlineClass }, headline),
             h('button', { key: 'rf', className: 'dw-btn', type: 'button', onClick: fetchStatus }, '刷新'),
@@ -3259,6 +3283,7 @@ function createEcosystemConsole(c) {
             ['监听地址', status && status.url ? status.url : '—'],
             ['在线连接数', status ? (String(status.connections || 0) + ' / ' + String(status.maxConnections || 0)) : '—'],
             ['当前作息与 V/A', vaText],
+            ['当前活动状态', activityText],
             ['累计发送', countsText],
             ['来源 IP 白名单', status ? (allowList.length ? allowList.join(', ') : '未限制（留空）') : '—'],
             status && status.lastError ? ['最近错误', h('span', { className: 'dw-bad' }, status.lastError)] : null,
@@ -3269,6 +3294,25 @@ function createEcosystemConsole(c) {
               h('div', null, h('b', null, cli.id), ' · ' + cli.remoteAddress + ' · seq=' + cli.seq + ' · 队列 ' + cli.queueDepth + ' 条 / ' + cli.queuedBytes + ' B'),
               h('div', null, '连接 ' + local(cli.connectedAt, zone) + ' · 最近心跳 ' + local(cli.lastPingAt, zone) + ' · 状态 ' + cli.sentStates + ' / 消息 ' + cli.sentMessages + ' / pong ' + cli.pongs))
           })) : h('div', { key: 'no-clients', className: 'dw-muted', style: { marginTop: 4 } }, '当前无桌面客户端连接'),
+        ]),
+        h(Card, { title: '模拟推送活动状态（Debug）', delay: 120 }, [
+          h('div', { key: 'btns', className: 'dw-setting', style: { flexWrap: 'wrap', gap: 8 } }, [
+            ['idle', '待机 (idle)'],
+            ['thinking', '对话思考 (thinking)'],
+            ['working', '执行工具 (working)'],
+            ['autonomous', '自主思考 (autonomous)'],
+          ].map(function (opt) {
+            var isCur = Boolean(ready && curAct === opt[0])
+            return h('button', {
+              key: opt[0],
+              type: 'button',
+              className: 'dw-btn' + (isCur ? ' primary' : ''),
+              disabled: !serving || !ready || actBusy,
+              onClick: function () { sendSimActivity(opt[0], opt[1]) },
+            }, opt[1])
+          })),
+          h('div', { key: 'hint', className: 'dw-muted', style: { fontSize: 12, marginTop: 6 } }, '直接向在线桌面客户端推送携带指定 activity 的完整 state 快照。选择非 idle 会保持 Debug 覆盖直至收到真实活动或点「待机 (idle)」恢复。'),
+          h(Status, { key: 'am', msg: actMsg }),
         ]),
         h(Card, { title: '模拟发送 QQ 消息（测试数据流）', delay: 140 }, [
           h('div', { key: 'role', className: 'dw-setting', style: { flexWrap: 'wrap', gap: 8 } }, [

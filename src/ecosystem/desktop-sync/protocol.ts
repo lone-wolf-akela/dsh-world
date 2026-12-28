@@ -51,10 +51,18 @@ export interface ValidatedDesktopSyncConfig {
   maxConnections: number;
 }
 
+export type DesktopSyncActivity = 'idle' | 'thinking' | 'working' | 'autonomous';
+export const VALID_ACTIVITIES: readonly DesktopSyncActivity[] = ['idle', 'thinking', 'working', 'autonomous'];
+
+export function isDesktopSyncActivity(value: unknown): value is DesktopSyncActivity {
+  return value === 'idle' || value === 'thinking' || value === 'working' || value === 'autonomous';
+}
+
 export interface SyncStateSnapshot {
   sleeping: boolean;
   v: number | null;
   a: number | null;
+  activity: DesktopSyncActivity;
 }
 
 export interface SyncMessagePayload {
@@ -589,6 +597,7 @@ export function serializeState(seq: number, atIso: string, state: SyncStateSnaps
     sleeping: state.sleeping,
     v: state.v,
     a: state.a,
+    activity: state.activity,
   });
 }
 

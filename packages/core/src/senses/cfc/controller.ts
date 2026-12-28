@@ -2,8 +2,8 @@ import { createCfcHistory, type CfcHistoryRange, type CfcHistoryResponse } from 
 import { createInlineAffectScorer, type InlineScoringScale } from '../../cfc/inlineScorer.ts';
 import { moodLabelZh } from '../../cfc/mood.ts';
 import { createLockedDshPrivateHost, type CfcPrivateHost, type ReasoningPreset } from '../../cfc/privateOutput.ts';
-import { createWorldCfc, type CfcFaultSlot, type CfcStateSample, type CfcStateSampleKind, type WorldCfc } from '../../cfc/world.ts';
-export type { CfcStateSample, CfcStateSampleKind };
+import { createWorldCfc, type CfcActivityEvent, type CfcFaultSlot, type CfcStateSample, type CfcStateSampleKind, type WorldCfc } from '../../cfc/world.ts';
+export type { CfcActivityEvent, CfcStateSample, CfcStateSampleKind };
 import { VA_CFC_WEIGHTS_REVISION } from '../../cfc/weights.ts';
 import type { Faults } from '../../faults.ts';
 import type { WorldConfig } from '../../types.ts';
@@ -111,10 +111,28 @@ export function createWorldCfcController(deps: {
   let lifeRunning = false;
   let latestState: CfcStateSample | undefined;
   const stateListeners = new Set<(sample: CfcStateSample | undefined) => void>();
+  const activeActivities = new Map<string, 'reflection' | 'proactive'>();
+  const activityListeners = new Set<(event: CfcActivityEvent) => void>();
   const notifyState = (sample: CfcStateSample | undefined) => {
     latestState = sample;
     for (const listener of stateListeners) {
       try { listener(sample); } catch { /* isolate state subscriber */ }
+    }
+  };
+  const notifyActivity = (event: CfcActivityEvent) => {
+    if (event.phase === 'begin') {
+      if (activeActivities.has(event.token)) return;
+      activeActivities.set(event.token, event.source);
+    } else {
+      if (!activeActivities.delete(event.token)) return;
+    }
+    for (const listener of activityListeners) {
+      try { listener(event); } catch { /* isolate activity subscriber */ }
+    }
+  };
+  const clearActivities = () => {
+    for (const [token, source] of [...activeActivities.entries()]) {
+      notifyActivity({ phase: 'end', token, source });
     }
   };
   const slotFaults = new Map<CfcFaultSlot, string>();
@@ -259,6 +277,7 @@ export function createWorldCfcController(deps: {
       activeStarted = false;
       activeSignature = '';
       clearSlotFault();
+      clearActivities();
       notifyState(undefined);
       deps.onStateChange?.();
       return;
@@ -282,6 +301,7 @@ export function createWorldCfcController(deps: {
       activeStarted = false;
       activeSignature = '';
       clearSlotFault();
+      clearActivities();
       notifyState(undefined);
       if (p.enabled && !avail.available && avail.reason) setSlotFault('start', avail.reason);
       else if (p.enabled && !p.observeOnly && p.innerVoice && !routeOk && route?.provider && route?.model) {
@@ -341,6 +361,7 @@ export function createWorldCfcController(deps: {
       thresholds: { recall: p.recallThreshold, expression: p.expressionThreshold },
       history: historyStore,
       onState: sample => notifyState(sample),
+      onActivity: event => notifyActivity(event),
       alarm: deps.alarm,
       proactive: p.proactive && (!legacy || legacyHostOk) ? deps.proactive : undefined,
       reflection: p.finalOnly && routeOk && inlineScorer ? deps.reflection : undefined,
@@ -356,6 +377,7 @@ export function createWorldCfcController(deps: {
       activeHasRole = false;
       activeStarted = false;
       activeSignature = '';
+      clearActivities();
       notifyState(undefined);
       deps.onStateChange?.();
       return;
@@ -548,6 +570,12 @@ export function createWorldCfcController(deps: {
       stateListeners.add(listener);
       return () => { stateListeners.delete(listener); };
     },
-    dispose() { unsub(); active?.stop(); active = undefined; activeStarted = false; clearSlotFault(); notifyState(undefined); stateListeners.clear(); },
+    currentActivities: (): ReadonlyArray<{ token: string; source: 'reflection' | 'proactive' }> =>
+      [...activeActivities.entries()].map(([token, source]) => ({ token, source })),
+    subscribeActivity(listener: (event: CfcActivityEvent) => void): () => void {
+      activityListeners.add(listener);
+      return () => { activityListeners.delete(listener); };
+    },
+    dispose() { unsub(); active?.stop(); active = undefined; activeStarted = false; clearSlotFault(); clearActivities(); activityListeners.clear(); notifyState(undefined); stateListeners.clear(); },
   };
 }

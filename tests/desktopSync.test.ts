@@ -5,8 +5,12 @@ import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
 import { WebSocket } from 'ws';
+import { markAgentLoopRequest, type GenerateOptions } from '@deepseek-ai/dsh-llm';
+import { SessionId } from '@deepseek-ai/dsh-session';
+import { attachDesktopSyncActivity } from '../src/ecosystem/desktop-sync/activity.ts';
 import { createDesktopSync, type RawDesktopSyncConfig } from '../src/ecosystem/desktop-sync/index.ts';
 import { WRITE_HEADER, desktopSyncRoute } from '../src/ecosystem/desktop-sync/route.ts';
+import type { CfcActivityEvent } from 'dsh-world-core/internal/senses/cfc/controller';
 import {
   MAX_MESSAGE_BYTES,
   MAX_TEXT_CODEPOINTS,
@@ -331,6 +335,7 @@ test('handshake: enforces 400, 404, 403, 401 (missing/wrong/uppercase/duplicate)
     assert.equal(first.sleeping, true);
     assert.equal(first.v, 0.2);
     assert.equal(first.a, -0.3);
+    assert.equal(first.activity, 'idle');
     assert.match(String(first.at), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
 
     assert.equal(await expectUpgradeStatus(port, '/edea/v1', TEST_KEY), 503);
@@ -414,8 +419,8 @@ test('state updates: sleeping change & discrete V/A emit immediately, ticks thro
     sync.updateState({ ts: '2026-12-27T02:29:35.000Z', sleeping: true, valence: Number.NaN, arousal: Number.NaN, kind: 'start' });
     const c = await openClient(port);
     const s1 = await c.nextMessage();
-    assert.deepEqual({ type: s1.type, seq: s1.seq, sleeping: s1.sleeping, v: s1.v, a: s1.a }, {
-      type: 'state', seq: 1, sleeping: true, v: null, a: null,
+    assert.deepEqual({ type: s1.type, seq: s1.seq, sleeping: s1.sleeping, v: s1.v, a: s1.a, activity: s1.activity }, {
+      type: 'state', seq: 1, sleeping: true, v: null, a: null, activity: 'idle',
     });
 
     // Discrete commit sets valid V/A
@@ -717,6 +722,7 @@ test('status clients, sanitized logs, simulateMessage, and desktopSyncRoute inte
       logs: sync.logs(),
     }),
     simulate: (role, text) => sync.simulateMessage(role, text),
+    simulateActivity: activity => sync.simulateActivity(activity),
     clearLogs: () => sync.clearLogs(),
   });
 
@@ -842,4 +848,230 @@ test('status clients, sanitized logs, simulateMessage, and desktopSyncRoute inte
     await sync.stop();
   }
   assert.throws(() => sync.simulateMessage('user', 'hi'), /未运行/);
+});
+
+test('v1.1 activity concurrency, priority, stale end isolation, reconnect snapshot, V/A throttle non-reset, and simulate-activity route', async () => {
+  let clockMs = Date.parse('2026-12-28T12:00:00.000Z');
+  const sync = startTestSync({}, {
+    now: () => clockMs,
+    vaTickIntervalMs: 5 * 60_000,
+  });
+  const { port } = await sync.start();
+  const routePrefix = '/dsh-world/worlds/edea';
+  const route = desktopSyncRoute(routePrefix, [], {
+    view: () => ({ enabled: true, running: true, status: sync.status(), startError: null, logs: sync.logs() }),
+    simulate: (role, text) => sync.simulateMessage(role, text),
+    simulateActivity: activity => sync.simulateActivity(activity),
+    clearLogs: () => sync.clearLogs(),
+  });
+  async function postActivity(activity: unknown, headers: Record<string, string> = { [WRITE_HEADER]: '1' }) {
+    const raw = JSON.stringify({ activity });
+    const req = Object.assign(Readable.from([Buffer.from(raw)]), {
+      method: 'POST', url: `${routePrefix}/desktop-sync/simulate-activity`,
+      headers: { host: '127.0.0.1:3080', ...headers },
+    }) as never;
+    let status = 0; let body = '';
+    const res = { writeHead: (c: number) => { status = c; }, end: (t: string) => { body = t; }, setHeader: () => {}, getHeader: () => undefined, headersSent: false } as never;
+    await route.handler(req, res);
+    return { status, body: body ? JSON.parse(body) as Record<string, unknown> : undefined };
+  }
+
+  try {
+    sync.updateState({ ts: new Date(clockMs).toISOString(), sleeping: false, valence: 0.2, arousal: 0.1, kind: 'start' });
+    const c1 = await openClient(port);
+    const s1 = await c1.nextMessage();
+    assert.deepEqual([s1.seq, s1.activity], [1, 'idle']);
+
+    // autonomous -> thinking -> parallel working (2 tools) -> thinking -> autonomous -> idle
+    sync.beginActivity('autonomous', 'auto-1');
+    assert.deepEqual([(await c1.nextMessage()).seq, (await (async () => ({ activity: sync.status().currentState?.activity }))()).activity], [2, 'autonomous']);
+    sync.beginActivity('thinking', 'llm-1');
+    assert.equal((await c1.nextMessage()).activity, 'thinking');
+    // Stale end for unknown token does not clear llm-1
+    sync.endActivity('thinking', 'llm-stale');
+    assert.equal(sync.status().currentState?.activity, 'thinking');
+
+    sync.beginActivity('working', 'tool-1');
+    assert.equal((await c1.nextMessage()).activity, 'working');
+    sync.beginActivity('working', 'tool-2');
+    // Ending first tool keeps working active
+    sync.endActivity('working', 'tool-1');
+    assert.equal(sync.status().currentState?.activity, 'working');
+    // Reconnect mid-working receives working immediately at seq=1
+    const c2 = await openClient(port);
+    const s2 = await c2.nextMessage();
+    assert.deepEqual([s2.seq, s2.activity, s2.v, s2.a], [1, 'working', 0.2, 0.1]);
+
+    // Activity switches must NOT reset the 5-minute V/A tick timer
+    clockMs += 5 * 60_000;
+    sync.updateState({ ts: new Date(clockMs).toISOString(), sleeping: false, valence: 0.5, arousal: 0.25, kind: 'tick' });
+    const vaMsg = await c1.nextMessage();
+    assert.deepEqual([vaMsg.v, vaMsg.a, vaMsg.activity], [0.5, 0.25, 'working']);
+    assert.equal((await c2.nextMessage()).activity, 'working');
+
+    // End second tool -> thinking -> end thinking -> autonomous -> end autonomous -> idle
+    sync.endActivity('working', 'tool-2');
+    assert.equal((await c1.nextMessage()).activity, 'thinking');
+    assert.equal((await c2.nextMessage()).activity, 'thinking');
+    sync.endActivity('thinking', 'llm-1');
+    assert.equal((await c1.nextMessage()).activity, 'autonomous');
+    assert.equal((await c2.nextMessage()).activity, 'autonomous');
+    sync.endActivity('autonomous', 'auto-1');
+    assert.equal((await c1.nextMessage()).activity, 'idle');
+    assert.equal((await c2.nextMessage()).activity, 'idle');
+
+    // Debug simulate-activity route validation & push
+    assert.equal((await postActivity('working', {})).status, 400);
+    assert.equal((await postActivity('working', { [WRITE_HEADER]: '1', 'sec-fetch-site': 'cross-site' })).status, 403);
+    assert.equal((await postActivity('responding')).status, 400);
+
+    const dbgRes = await postActivity('working');
+    assert.equal(dbgRes.status, 200);
+    assert.equal(dbgRes.body?.deliveredTo, 2);
+    assert.equal((await c1.nextMessage()).activity, 'working');
+    assert.equal((await c2.nextMessage()).activity, 'working');
+    assert.equal(sync.status().debugActivity, 'working');
+
+    // Real activity automatically clears debug override
+    sync.beginActivity('thinking', 'llm-after-dbg');
+    assert.equal((await c1.nextMessage()).activity, 'thinking');
+    assert.equal((await c2.nextMessage()).activity, 'thinking');
+    assert.equal(sync.status().debugActivity, null);
+    sync.endActivity('thinking', 'llm-after-dbg');
+    assert.equal((await c1.nextMessage()).activity, 'idle');
+    assert.equal((await c2.nextMessage()).activity, 'idle');
+
+    // Debug idle push still emits a state snapshot for inspection
+    const dbgIdle = await postActivity('idle');
+    assert.equal(dbgIdle.status, 200);
+    assert.equal((await c1.nextMessage()).activity, 'idle');
+    assert.equal((await c2.nextMessage()).activity, 'idle');
+
+    c1.ws.close(); c2.ws.close();
+    await Promise.all([c1.waitClose(), c2.waitClose()]);
+  } finally {
+    await sync.stop();
+  }
+});
+
+test('attachDesktopSyncActivity: scopes thinking/working/autonomous strictly to target QQ private & autonomous flows', async () => {
+  const listeners = new Map<string, Array<{ fn: (...args: unknown[]) => unknown; prepend?: boolean }>>();
+  const mockCtx = {
+    on(name: string, fn: (...args: unknown[]) => unknown, opts?: { prepend?: boolean }) {
+      const list = listeners.get(name) ?? [];
+      const entry = { fn, prepend: opts?.prepend };
+      if (opts?.prepend) list.unshift(entry); else list.push(entry);
+      listeners.set(name, list);
+      return () => {
+        const idx = list.indexOf(entry);
+        if (idx >= 0) list.splice(idx, 1);
+      };
+    },
+  } as never;
+
+  const events: Array<string> = [];
+  const cfcListeners = new Set<(ev: CfcActivityEvent) => void>();
+  const currentActivities = new Map<string, 'reflection' | 'proactive'>();
+  const cfcController = {
+    currentActivities: () => [...currentActivities.entries()].map(([token, source]) => ({ token, source })),
+    subscribeActivity(listener: (ev: CfcActivityEvent) => void) {
+      cfcListeners.add(listener);
+      return () => { cfcListeners.delete(listener); };
+    },
+  };
+  const emitCfc = (ev: CfcActivityEvent) => {
+    if (ev.phase === 'begin') currentActivities.set(ev.token, ev.source); else currentActivities.delete(ev.token);
+    for (const l of cfcListeners) l(ev);
+  };
+
+  const active = { working: new Set<string>(), thinking: new Set<string>(), autonomous: new Set<string>() };
+  let cur = 'idle';
+  const recalc = () => {
+    const next = active.working.size ? 'working' : active.thinking.size ? 'thinking' : active.autonomous.size ? 'autonomous' : 'idle';
+    if (next !== cur) { cur = next; events.push(next); }
+  };
+  const detach = attachDesktopSyncActivity({
+    ctx: mockCtx,
+    botQQ: BOT_QQ,
+    ownerQQ: OWNER_QQ,
+    isHome: id => id === 'home',
+    inWorld: session => session.id === 'home' || session.id === 'grp',
+    cfcController,
+    sync: {
+      beginActivity(k, t) { active[k].add(t); recalc(); },
+      endActivity(k, t) { active[k].delete(t); recalc(); },
+    },
+  });
+
+  const emitSession = (sessionId: string, event: Record<string, unknown>) => {
+    for (const entry of listeners.get('session/event') ?? []) entry.fn({ id: sessionId }, event);
+  };
+  const runLlm = async (request: { sessionId: string }, fail = false) => {
+    const entry = listeners.get('llm/stream')?.[0]!;
+    assert.equal(entry.prepend, true, 'llm/stream listener must use prepend: true');
+    const marked = markAgentLoopRequest({
+      provider: 'test',
+      model: 'test',
+      messages: [],
+      sessionId: SessionId(request.sessionId),
+    } satisfies GenerateOptions);
+    const gen = entry.fn(marked, async function* () {
+      yield { type: 'text-delta', index: 0, text: 'hi' };
+      if (fail) throw new Error('stream aborted');
+      yield { type: 'finish', reason: { kind: 'stop' } };
+    }) as AsyncIterable<unknown>;
+    for await (const _ of gen) { /* consume */ }
+  };
+  const runTool = async (agentId: string) => {
+    const entry = listeners.get('tools/execute')?.[0]!;
+    return entry.fn({ agent: { id: agentId } }, async () => ({ isError: false, value: 'ok', content: [] }));
+  };
+
+  try {
+    // 1. Target QQ private turn: thinking -> working -> thinking -> idle
+    emitSession('home', { type: 'turn/start' });
+    emitSession('home', {
+      type: 'user/message',
+      data: { source: { kind: 'user', identity: { channel: 'qq', conversationType: 'private', accountId: BOT_QQ, conversationId: OWNER_QQ } } },
+    });
+    await runLlm({ sessionId: 'home' });
+    await runTool('home');
+    // Stream error must still clean up thinking
+    await assert.rejects(() => runLlm({ sessionId: 'home' }, true));
+    emitSession('home', { type: 'turn/end' });
+    assert.deepEqual(events, ['thinking', 'idle', 'working', 'idle', 'thinking', 'idle']);
+    events.length = 0;
+
+    // 2. Group chat turn must NOT emit any activity
+    emitSession('grp', { type: 'turn/start' });
+    emitSession('grp', {
+      type: 'user/message',
+      data: { source: { kind: 'user', identity: { channel: 'qq', conversationType: 'group', accountId: BOT_QQ, conversationId: '123' } } },
+    });
+    await runLlm({ sessionId: 'grp' });
+    await runTool('grp');
+    emitSession('grp', { type: 'turn/end' });
+    assert.deepEqual(events, []);
+
+    // 3. CFC proactive flow stays autonomous across LLM calls (never flips to thinking), temporarily working during tool
+    emitCfc({ phase: 'begin', token: 'cfc-proactive:t1', source: 'proactive' });
+    emitSession('home', { type: 'turn/start' });
+    emitSession('home', { type: 'user/message', data: { source: { kind: 'dsh-world-cfc-trigger' } } });
+    await runLlm({ sessionId: 'home' });
+    await runTool('home');
+    emitSession('home', { type: 'turn/end' });
+    emitCfc({ phase: 'end', token: 'cfc-proactive:t1', source: 'proactive' });
+    assert.deepEqual(events, ['autonomous', 'working', 'autonomous', 'idle']);
+    events.length = 0;
+
+    // 4. Scheduled life wake enters autonomous until turn/end
+    emitSession('home', { type: 'turn/start' });
+    emitSession('home', { type: 'user/message', data: { source: { kind: 'dsh-world-life' } } });
+    await runLlm({ sessionId: 'home' });
+    emitSession('home', { type: 'turn/end' });
+    assert.deepEqual(events, ['autonomous', 'idle']);
+  } finally {
+    detach();
+  }
+  assert.equal(active.working.size + active.thinking.size + active.autonomous.size, 0);
 });
