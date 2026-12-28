@@ -3159,6 +3159,24 @@ function createEcosystemConsole(c) {
         })
       }
 
+      function localMs(iso, z) {
+        if (!iso) return '—'
+        try {
+          return new Date(iso).toLocaleString('zh-CN', {
+            timeZone: z,
+            hourCycle: 'h23',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            fractionalSecondDigits: 3,
+          })
+        } catch (e) {
+          return local(iso, z)
+        }
+      }
+
       useEffect(function () {
         var alive = true
         function load() {
@@ -3216,7 +3234,7 @@ function createEcosystemConsole(c) {
       function clearLogs() {
         setClearBusy(true); setLogMsg('')
         dsPost('clear-logs', {}).then(function () {
-          setLogMsg('已清空内存日志')
+          setLogMsg('已清空事件日志')
           if (loadRef.current) loadRef.current()
           else fetchStatus()
         }, failedTo(setLogMsg)).then(function () { setClearBusy(false) })
@@ -3360,7 +3378,7 @@ function createEcosystemConsole(c) {
         ]),
         h(Card, { title: '连接与事件日志', delay: 200 }, [
           h('div', { key: 'bar', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 8 } }, [
-            h('span', { key: 'cnt', className: 'dw-muted' }, '共 ' + logs.length + ' 条（仅保留最近 100 条，不含密钥或真实聊天正文）'),
+            h('span', { key: 'cnt', className: 'dw-muted' }, '共 ' + logs.length + ' 条（本地持久化保留最近 500 条，不含密钥或真实聊天正文）'),
             h('div', { key: 'btns', style: { display: 'flex', gap: 8 } }, [
               h('button', { key: 'rf', className: 'dw-btn', type: 'button', onClick: fetchStatus }, '刷新'),
               h('button', { key: 'clr', className: 'dw-btn', type: 'button', disabled: clearBusy || !logs.length, onClick: clearLogs }, clearBusy ? '清空中…' : '清空日志'),
@@ -3374,7 +3392,7 @@ function createEcosystemConsole(c) {
           }, logs.map(function (entry) {
             var cls = entry.level === 'error' || entry.level === 'warn' ? 'dw-bad' : 'dw-muted'
             return h('div', { key: entry.id, className: cls, style: { whiteSpace: 'pre-wrap', wordBreak: 'break-word' } },
-              '[' + local(entry.at, zone) + '] [' + entry.kind + '] ' + entry.summary)
+              '[' + localMs(entry.at, zone) + '] [' + entry.kind + '] ' + entry.summary)
           })) : h('div', { key: 'empty', className: 'dw-muted' }, '暂无事件日志'),
           h(Status, { key: 'lm', msg: logMsg }),
         ]))

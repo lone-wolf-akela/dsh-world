@@ -2,8 +2,16 @@
 // RFC 6455 HTTP/1.1 Upgrade via `ws` noServer mode; never modifies QQ, LLM, or world state.
 
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { dirname } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import type { CfcStateSample } from 'dsh-world-core/internal/senses/cfc/controller';
@@ -105,9 +113,26 @@ export interface DesktopSyncStatus {
   clients: DesktopSyncClientInfo[];
 }
 
+export interface DesktopSyncLogStoreOptions {
+  filePath?: string;
+  maxEntries?: number;
+  now?: () => number;
+  onError?: (error: unknown) => void;
+}
+
+export interface DesktopSyncLogStore {
+  append(level: 'info' | 'warn' | 'error', kind: DesktopSyncLogKind, summary: string): DesktopSyncLogEntry;
+  list(): DesktopSyncLogEntry[];
+  clear(): void;
+}
+
 export interface DesktopSyncDeps {
   config: RawDesktopSyncConfig;
   log?: (level: 'info' | 'warn' | 'error', message: string) => void;
+  /** Optional shared or file-backed sanitized event log store. */
+  logStore?: DesktopSyncLogStore;
+  logFile?: string;
+  maxLogEntries?: number;
   /** Optional overrides for deterministic unit tests. */
   allowEphemeralPort?: boolean;
   pingTimeoutMs?: number;
@@ -122,7 +147,166 @@ interface QueuedFrame {
   bytes: number;
 }
 
-const MAX_LOG_ENTRIES = 100;
+export const DEFAULT_MAX_LOG_ENTRIES = 500;
+
+const VALID_LOG_LEVELS: ReadonlySet<string> = new Set(['info', 'warn', 'error']);
+const VALID_LOG_KINDS: ReadonlySet<DesktopSyncLogKind> = new Set<DesktopSyncLogKind>([
+  'lifecycle',
+  'handshake',
+  'connect',
+  'disconnect',
+  'state',
+  'message',
+  'simulate',
+  'error',
+]);
+
+function isErrnoCode(error: unknown, code: string): boolean {
+  return Boolean(error && typeof error === 'object' && (error as NodeJS.ErrnoException).code === code);
+}
+
+export function createDesktopSyncLogStore(options: DesktopSyncLogStoreOptions = {}): DesktopSyncLogStore {
+  const filePath = options.filePath?.trim() || undefined;
+  const maxEntries = Math.max(1, Math.floor(options.maxEntries ?? DEFAULT_MAX_LOG_ENTRIES));
+  const compactBuffer = Math.min(100, Math.max(1, Math.floor(maxEntries / 2)));
+  const now = options.now ?? Date.now;
+  const onError = options.onError ?? (() => {});
+
+  const entries: DesktopSyncLogEntry[] = [];
+  let nextId = 1;
+  let diskLineCount = 0;
+  let dirReady = false;
+
+  function ensureDir(): void {
+    if (!filePath || dirReady) return;
+    mkdirSync(dirname(filePath), { recursive: true });
+    dirReady = true;
+  }
+
+  function serializeLine(entry: DesktopSyncLogEntry): string {
+    return `${JSON.stringify({
+      at: entry.at,
+      level: entry.level,
+      kind: entry.kind,
+      summary: entry.summary,
+    })}\n`;
+  }
+
+  function writeAtomic(): void {
+    if (!filePath) return;
+    const tmp = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+    try {
+      mkdirSync(dirname(filePath), { recursive: true });
+      dirReady = true;
+      const body = entries.map(serializeLine).join('');
+      writeFileSync(tmp, body, { mode: 0o600 });
+      renameSync(tmp, filePath);
+      diskLineCount = entries.length;
+    } catch (error) {
+      try { unlinkSync(tmp); } catch { /* ignore cleanup failure */ }
+      onError(error);
+    }
+  }
+
+  if (filePath) {
+    try {
+      const raw = readFileSync(filePath, 'utf8');
+      const lines = raw.split(/\r?\n/).filter(line => line.trim().length > 0);
+      diskLineCount = lines.length;
+      const parsed: Array<Omit<DesktopSyncLogEntry, 'id'>> = [];
+      for (const line of lines) {
+        try {
+          const obj = JSON.parse(line) as unknown;
+          if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+          const rec = obj as Record<string, unknown>;
+          if (
+            typeof rec.at !== 'string' ||
+            rec.at.length === 0 ||
+            typeof rec.level !== 'string' ||
+            !VALID_LOG_LEVELS.has(rec.level) ||
+            typeof rec.kind !== 'string' ||
+            !VALID_LOG_KINDS.has(rec.kind as DesktopSyncLogKind) ||
+            typeof rec.summary !== 'string'
+          ) {
+            continue;
+          }
+          parsed.push({
+            at: rec.at,
+            level: rec.level as 'info' | 'warn' | 'error',
+            kind: rec.kind as DesktopSyncLogKind,
+            summary: rec.summary,
+          });
+        } catch {
+          // Skip corrupt or truncated JSONL lines.
+        }
+      }
+      const tail = parsed.length > maxEntries ? parsed.slice(parsed.length - maxEntries) : parsed;
+      for (const item of tail) {
+        entries.push({ id: nextId++, ...item });
+      }
+      dirReady = true;
+      if (diskLineCount > maxEntries + compactBuffer) {
+        writeAtomic();
+      }
+    } catch (error) {
+      if (!isErrnoCode(error, 'ENOENT')) {
+        onError(error);
+      }
+    }
+  }
+
+  return {
+    append(level, kind, summary) {
+      const entry: DesktopSyncLogEntry = {
+        id: nextId++,
+        at: new Date(now()).toISOString(),
+        level,
+        kind,
+        summary,
+      };
+      entries.push(entry);
+      if (entries.length > maxEntries) {
+        entries.splice(0, entries.length - maxEntries);
+      }
+      if (filePath) {
+        if (diskLineCount + 1 >= maxEntries + compactBuffer) {
+          writeAtomic();
+        } else {
+          const line = serializeLine(entry);
+          try {
+            ensureDir();
+            appendFileSync(filePath, line, { mode: 0o600 });
+            diskLineCount += 1;
+          } catch (error) {
+            if (isErrnoCode(error, 'ENOENT')) {
+              dirReady = false;
+              try {
+                ensureDir();
+                appendFileSync(filePath, line, { mode: 0o600 });
+                diskLineCount += 1;
+              } catch (retryError) {
+                onError(retryError);
+              }
+            } else {
+              onError(error);
+            }
+          }
+        }
+      }
+      return entry;
+    },
+
+    list() {
+      return [...entries].reverse();
+    },
+
+    clear() {
+      entries.length = 0;
+      diskLineCount = 0;
+      writeAtomic();
+    },
+  };
+}
 
 interface ClientConn {
   id: string;
@@ -211,14 +395,21 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
   let pingTimer: ReturnType<typeof setInterval> | undefined;
   let stopped = false;
 
+  const logStore = deps.logStore ?? createDesktopSyncLogStore({
+    filePath: deps.logFile,
+    maxEntries: deps.maxLogEntries,
+    now,
+    onError: error => {
+      log('warn', `desktop-sync: 事件日志持久化失败：${error instanceof Error ? error.message : String(error)}`);
+    },
+  });
+
   const clients = new Set<ClientConn>();
   const seenIds = new Set<string>();
-  const logEntries: DesktopSyncLogEntry[] = [];
   const activeWorking = new Set<string>();
   const activeThinking = new Set<string>();
   const activeAutonomous = new Set<string>();
   let debugActivity: DesktopSyncActivity | null = null;
-  let nextLogId = 1;
   let nextClientSeq = 1;
 
   function activitySet(kind: 'working' | 'thinking' | 'autonomous'): Set<string> {
@@ -252,17 +443,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     kind: DesktopSyncLogKind,
     summary: string,
   ): void {
-    const entry: DesktopSyncLogEntry = {
-      id: nextLogId++,
-      at: new Date(now()).toISOString(),
-      level,
-      kind,
-      summary,
-    };
-    logEntries.push(entry);
-    if (logEntries.length > MAX_LOG_ENTRIES) {
-      logEntries.splice(0, logEntries.length - MAX_LOG_ENTRIES);
-    }
+    logStore.append(level, kind, summary);
     log(level, `desktop-sync: [${kind}] ${summary}`);
   }
 
@@ -745,11 +926,11 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     },
 
     logs(): DesktopSyncLogEntry[] {
-      return [...logEntries].reverse();
+      return logStore.list();
     },
 
     clearLogs(): void {
-      logEntries.length = 0;
+      logStore.clear();
     },
 
     status(): DesktopSyncStatus {

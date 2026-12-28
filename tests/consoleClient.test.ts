@@ -1613,6 +1613,23 @@ test('Console top tabs include 桌面同步 with status, simulate form, and logs
   assert.match(dsText, /推送给客户端/);
   assert.match(dsText, /连接与事件日志/);
   assert.match(dsText, /清空日志/);
+
+  // Verify millisecond precision in log timestamps (Asia/Shanghai = UTC+8).
+  const logSample = {
+    enabled: true,
+    running: true,
+    status: { serving: true, ready: true, connections: 0, maxConnections: 4, clients: [], currentState: null },
+    logs: [{ id: 1, at: '2026-12-27T03:30:05.123Z', level: 'info', kind: 'connect', summary: 'client connected' }],
+  };
+  let logLoaded: { factory: (req: (n: string) => unknown) => { __test: (id: string) => Record<string, unknown> } } | undefined;
+  const logReact = {
+    ...react,
+    useState: (v: unknown) => [v === null ? logSample : (typeof v === 'function' ? (v as () => unknown)() : v), () => {}],
+  };
+  runInNewContext(source, { fetch: async () => ({ ok: true, json: async () => logSample }), window: { __ModuleLoader__: { load: (e: typeof logLoaded) => { logLoaded = e; } } } });
+  const logTested = logLoaded!.factory(() => logReact).__test('edea') as { DesktopSync: (p: Record<string, unknown>) => El };
+  const logText = text(logTested.DesktopSync({ zone: 'Asia/Shanghai', tick: 0, running: true, name: '伊蒂娅' }));
+  assert.match(logText, /\[12\/27 11:30:05\.123\] \[connect\] client connected/);
 });
 
 test('Room tab offers inline-confirmed 卸载小屋 button and posts to room/uninstall', async () => {

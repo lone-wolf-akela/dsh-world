@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { EventEmitter } from 'node:events';
 import { Readable } from 'node:stream';
@@ -8,7 +11,11 @@ import { WebSocket } from 'ws';
 import { markAgentLoopRequest, type GenerateOptions } from '@deepseek-ai/dsh-llm';
 import { SessionId } from '@deepseek-ai/dsh-session';
 import { attachDesktopSyncActivity } from '../src/ecosystem/desktop-sync/activity.ts';
-import { createDesktopSync, type RawDesktopSyncConfig } from '../src/ecosystem/desktop-sync/index.ts';
+import {
+  createDesktopSync,
+  createDesktopSyncLogStore,
+  type RawDesktopSyncConfig,
+} from '../src/ecosystem/desktop-sync/index.ts';
 import { WRITE_HEADER, desktopSyncRoute } from '../src/ecosystem/desktop-sync/route.ts';
 import type { CfcActivityEvent } from 'dsh-world-core/internal/senses/cfc/controller';
 import {
@@ -1074,4 +1081,110 @@ test('attachDesktopSyncActivity: scopes thinking/working/autonomous strictly to 
     detach();
   }
   assert.equal(active.working.size + active.thinking.size + active.autonomous.size, 0);
+});
+
+test('desktop-sync log store persists JSONL across restarts, compacts, skips corrupt lines, clears, and stays sanitized', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-desktop-sync-log-'));
+  const filePath = join(dir, 'desktop-sync-logs.jsonl');
+  try {
+    // 1. Corrupt & invalid-schema lines are skipped without throwing on reload.
+    writeFileSync(
+      filePath,
+      [
+        '{not-json',
+        JSON.stringify({ at: '', level: 'info', kind: 'connect', summary: 'empty at' }),
+        JSON.stringify({ at: '2026-12-28T00:00:00.000Z', level: 'debug', kind: 'connect', summary: 'bad level' }),
+        JSON.stringify({ at: '2026-12-28T00:00:00.000Z', level: 'info', kind: 'unknown', summary: 'bad kind' }),
+        JSON.stringify({ at: '2026-12-28T00:00:01.000Z', level: 'info', kind: 'lifecycle', summary: 'seed-1' }),
+      ].join('\n') + '\n',
+      { mode: 0o600 },
+    );
+
+    const s1 = createDesktopSyncLogStore({ filePath, maxEntries: 5 });
+    assert.deepEqual(
+      s1.list().map(e => [e.id, e.summary]),
+      [[1, 'seed-1']],
+    );
+
+    // 2. Appending beyond maxEntries + compactBuffer trims in memory and compacts on disk.
+    for (let i = 2; i <= 12; i += 1) {
+      s1.append('info', 'state', `entry-${i}`);
+    }
+    const afterBurst = s1.list();
+    assert.equal(afterBurst.length, 5);
+    assert.deepEqual(
+      afterBurst.map(e => e.summary),
+      ['entry-12', 'entry-11', 'entry-10', 'entry-9', 'entry-8'],
+    );
+    const diskLinesBeforeCompact = readFileSync(filePath, 'utf8').trim().split('\n');
+    assert.ok(diskLinesBeforeCompact.length < 5 + 2, `expected disk lines < maxEntries + compactBuffer (7), got ${diskLinesBeforeCompact.length}`);
+    // One more append hits the compaction trigger (6 + 1 >= 7) and rewrites down to maxEntries (5).
+    s1.append('info', 'state', 'entry-13');
+    const diskLines = readFileSync(filePath, 'utf8').trim().split('\n');
+    assert.equal(diskLines.length, 5, `expected compacted file === 5 lines, got ${diskLines.length}`);
+
+    // 3. Reloading into a fresh store preserves order and assigns unique sequential IDs.
+    const s2 = createDesktopSyncLogStore({ filePath, maxEntries: 5 });
+    assert.deepEqual(
+      s2.list().map(e => [e.id, e.summary]),
+      [
+        [5, 'entry-13'],
+        [4, 'entry-12'],
+        [3, 'entry-11'],
+        [2, 'entry-10'],
+        [1, 'entry-9'],
+      ],
+    );
+
+    // 4. Clearing logs empties both memory and disk across reloads.
+    s2.clear();
+    assert.equal(s2.list().length, 0);
+    assert.equal(readFileSync(filePath, 'utf8'), '');
+    const s3 = createDesktopSyncLogStore({ filePath, maxEntries: 5 });
+    assert.equal(s3.list().length, 0);
+
+    // 5. Full server integration: persisted log survives restart and contains no key or raw chat text.
+    const secretText = 'TOP_SECRET_CHAT_BODY_12345';
+    const sync1 = createDesktopSync({
+      config: baseConfig(),
+      allowEphemeralPort: true,
+      logFile: filePath,
+      maxLogEntries: 20,
+    });
+    await sync1.start();
+    sync1.updateState(sampleState());
+    sync1.simulateMessage('user', secretText);
+    sync1.publishInbound({
+      accountId: BOT_QQ,
+      peerId: OWNER_QQ,
+      messageId: '9901',
+      timeSec: 1766802578,
+      segments: [{ type: 'text', data: { text: secretText } }],
+      fallbackText: secretText,
+    });
+    await sync1.stop();
+
+    const persistedRaw = readFileSync(filePath, 'utf8');
+    assert.ok(persistedRaw.length > 0);
+    assert.equal(persistedRaw.includes(TEST_KEY), false, 'persisted log must not contain shared key');
+    assert.equal(persistedRaw.includes(secretText), false, 'persisted log must not contain raw chat text');
+
+    const sync2 = createDesktopSync({
+      config: baseConfig(),
+      allowEphemeralPort: true,
+      logFile: filePath,
+      maxLogEntries: 20,
+    });
+    try {
+      const reloaded = sync2.logs();
+      assert.ok(reloaded.length >= 3);
+      assert.ok(reloaded.some(e => e.kind === 'simulate'));
+      assert.ok(reloaded.some(e => e.kind === 'message'));
+      assert.equal(new Set(reloaded.map(e => e.id)).size, reloaded.length, 'reloaded IDs must be unique');
+    } finally {
+      await sync2.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -31,7 +31,7 @@ import { createBalcony, type Balcony } from './ecosystem/bridge/balcony.ts';
 import { createBridge, type Bridge } from './ecosystem/bridge/bridge.ts';
 import { bridgeRoute, compactRoute } from './ecosystem/bridge/route.ts';
 import { attachDesktopSyncActivity } from './ecosystem/desktop-sync/activity.ts';
-import { createDesktopSync, type DesktopSyncLogEntry, type DesktopSyncModule } from './ecosystem/desktop-sync/index.ts';
+import { createDesktopSync, createDesktopSyncLogStore, type DesktopSyncModule } from './ecosystem/desktop-sync/index.ts';
 import { desktopSyncRoute } from './ecosystem/desktop-sync/route.ts';
 import { createOfficialCua, cuaToolRefusal, isCuaPtcModeReminder, isExternalChannelTurn, type OfficialCuaState } from './ecosystem/computer/cua.ts';
 import { localCuaGuidance } from './ecosystem/computer/cuaGuidance.ts';
@@ -343,12 +343,12 @@ export function apply(ctx: Context, config: Config): void {
       let unsubscribeDesktopSyncCfc: (() => void) | undefined;
       let detachDesktopSyncActivity: (() => void) | undefined;
       let desktopSyncStartError: string | null = null;
-      const desktopSyncBootLogs: DesktopSyncLogEntry[] = [];
-      let desktopSyncBootLogId = 1;
-      function recordDesktopSyncBootLog(level: 'info' | 'warn' | 'error', kind: DesktopSyncLogEntry['kind'], summary: string): void {
-        desktopSyncBootLogs.push({ id: desktopSyncBootLogId++, at: new Date().toISOString(), level, kind, summary });
-        if (desktopSyncBootLogs.length > 100) desktopSyncBootLogs.splice(0, desktopSyncBootLogs.length - 100);
-      }
+      const desktopSyncLogStore = createDesktopSyncLogStore({
+        filePath: join(worldDir, 'desktop-sync-logs.jsonl'),
+        onError: error => {
+          lifeCtx.logger.warn(`desktop-sync: 事件日志持久化失败：${errorText(error)}`);
+        },
+      });
       const unregisterDesktopSync = webServer.register(
         desktopSyncRoute(prefix, config.allowedHosts, {
           view: () => ({
@@ -356,7 +356,7 @@ export function apply(ctx: Context, config: Config): void {
             running: Boolean(core.life() && power.running()),
             status: desktopSync?.status() ?? null,
             startError: desktopSyncStartError,
-            logs: desktopSync ? desktopSync.logs() : [...desktopSyncBootLogs].reverse(),
+            logs: desktopSyncLogStore.list(),
           }),
           simulate: (role, text) => {
             if (!desktopSync) throw new Error('桌面同步服务未运行');
@@ -367,8 +367,7 @@ export function apply(ctx: Context, config: Config): void {
             return desktopSync.simulateActivity(activity);
           },
           clearLogs: () => {
-            desktopSync?.clearLogs();
-            desktopSyncBootLogs.length = 0;
+            desktopSyncLogStore.clear();
           },
         }),
       );
@@ -379,6 +378,7 @@ export function apply(ctx: Context, config: Config): void {
         desktopSyncStartError = null;
         const sync = createDesktopSync({
           config: dsCfg,
+          logStore: desktopSyncLogStore,
           log: (level, message) => {
             if (level === 'error') lifeCtx.logger.error(message);
             else if (level === 'warn') lifeCtx.logger.warn(message);
@@ -412,7 +412,7 @@ export function apply(ctx: Context, config: Config): void {
           try { await sync.stop(); } catch { /* ignore */ }
           const detail = errorText(error);
           desktopSyncStartError = detail;
-          recordDesktopSyncBootLog('error', 'lifecycle', `启动失败：${detail}`);
+          desktopSyncLogStore.append('error', 'lifecycle', `启动失败：${detail}`);
           const msg = `桌面同步服务未启动：${detail}`;
           faults.set('desktop-sync', msg);
           lifeCtx.logger.warn(msg);
