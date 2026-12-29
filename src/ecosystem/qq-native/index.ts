@@ -329,6 +329,15 @@ export interface QqPrivateSyncOutbound {
   atMs: number;
 }
 
+export interface QqPrivateBatchEvent {
+  phase: 'begin' | 'renew' | 'end';
+  accountId: string;
+  peerId: string;
+  batchId: string;
+  waitMs?: number;
+  reason?: 'flush' | 'clear' | 'cap';
+}
+
 /** createBridge 认的那几个选项，通道只用到这几个。 */
 export interface QqTransportOptions {
   wsUrl: string;
@@ -358,6 +367,8 @@ interface Gathered {
   sentAt?: number;
   files?: Array<{ name: string; fileId: string; data?: Record<string, unknown> }>;
   segments?: Array<{ type?: string; data?: Record<string, unknown> }>;
+  /** Already finished its batch wait once and was deferred behind an active turn. */
+  deferred?: true;
 }
 
 /**
@@ -386,6 +397,8 @@ export function createQqNativeModule(deps: {
   onPrivateInbound?(event: QqPrivateSyncInbound): void;
   /** Read-only sync hook for outbound private messages confirmed sent by the OneBot transport. */
   onPrivateOutbound?(event: QqPrivateSyncOutbound): void;
+  /** Read-only sync hook for private-chat batcher wait lifecycle (protocol v1.2 listening). */
+  onPrivateBatch?(event: QqPrivateBatchEvent): void;
   /** Out-of-band chat commands (e.g. `/status`): answered directly on the same channel without entering history. */
   commandReply?(text: string): Promise<string | undefined>;
   config(): QqNativeConfig;
@@ -949,7 +962,44 @@ export function createQqNativeModule(deps: {
   }
 
   // Close messages of one conversation are asked together; each keeps who said it (a group has several voices).
-  const batches = createBatcher<Gathered>({ quietMs: () => settings().batchQuietMs, sentAt: item => item.sentAt, flush: (key, items) => { void answer(key, items); } });
+  const emittedListeningBatches = new Set<string>();
+  const batches = createBatcher<Gathered>({
+    quietMs: () => settings().batchQuietMs,
+    sentAt: item => item.sentAt,
+    flush: (key, items) => { void answer(key, items); },
+    onBatchState(event) {
+      const first = event.items[0];
+      if (!first || first.identity.conversationType !== 'private') return;
+      const accountId = first.identity.accountId;
+      const peerId = first.identity.conversationId;
+      if (event.phase === 'end') {
+        if (!emittedListeningBatches.delete(event.batchId)) return;
+        try {
+          deps.onPrivateBatch?.({
+            phase: 'end',
+            accountId,
+            peerId,
+            batchId: event.batchId,
+            ...(event.reason !== undefined ? { reason: event.reason } : {}),
+          });
+        } catch { /* isolate desktop sync hook */ }
+        return;
+      }
+      // Batches consisting solely of already-submitted deferred items must not re-enact listening.
+      if (event.items.every(item => item.deferred === true)) return;
+      const phase: 'begin' | 'renew' = emittedListeningBatches.has(event.batchId) ? 'renew' : 'begin';
+      emittedListeningBatches.add(event.batchId);
+      try {
+        deps.onPrivateBatch?.({
+          phase,
+          accountId,
+          peerId,
+          batchId: event.batchId,
+          ...(event.waitMs !== undefined ? { waitMs: event.waitMs } : {}),
+        });
+      } catch { /* isolate desktop sync hook */ }
+    },
+  });
 
   function deliver(message: QqIncoming) {
     if (stopped) return;
@@ -1402,7 +1452,7 @@ export function createQqNativeModule(deps: {
       const waiting = deferred.get(key);
       if (waiting) {
         deferred.delete(key);
-        for (const item of waiting) batches.add(key, item);
+        for (const item of waiting) batches.add(key, { ...item, deferred: true });
       }
     }
   }
@@ -1795,6 +1845,21 @@ export function createQqNativeModule(deps: {
         qzone.restart(!!overrides.qzoneWatch);
       }
       return status();
+    },
+    activePrivateBatches(): QqPrivateBatchEvent[] {
+      const result: QqPrivateBatchEvent[] = [];
+      for (const item of batches.listWaiting()) {
+        if (!emittedListeningBatches.has(item.batchId)) continue;
+        const first = item.items[0];
+        if (!first || first.identity.conversationType !== 'private') continue;
+        result.push({
+          phase: 'begin',
+          accountId: first.identity.accountId,
+          peerId: first.identity.conversationId,
+          batchId: item.batchId,
+        });
+      }
+      return result;
     },
     start() {
       if (stopped || started) return;

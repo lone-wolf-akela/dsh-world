@@ -3273,14 +3273,14 @@ function createEcosystemConsole(c) {
         : '尚无有效快照（握手返回 503）'
 
       var allowList = list(status && status.allowedIps)
-      var actLabels = { idle: '待机 (idle)', thinking: '对话思考 (thinking)', working: '执行工具 (working)', autonomous: '自主思考 (autonomous)' }
+      var actLabels = { idle: '待机 (idle)', listening: '倾听合批 (listening)', thinking: '对话思考 (thinking)', working: '执行工具 (working)', autonomous: '自主思考 (autonomous)' }
       var curAct = (curState && curState.activity) || 'idle'
       var debugAct = status && status.debugActivity
       var activeCounts = status && status.activeCounts
       var activityText = curState
         ? ((actLabels[curAct] || curAct)
           + (debugAct ? '（Debug 覆盖）' : '')
-          + (activeCounts ? ' · 并发 w=' + activeCounts.working + '/t=' + activeCounts.thinking + '/a=' + activeCounts.autonomous : ''))
+          + (activeCounts ? ' · 并发 w=' + activeCounts.working + '/t=' + activeCounts.thinking + '/l=' + (activeCounts.listening || 0) + '/a=' + activeCounts.autonomous : ''))
         : '—'
       var countsText = status
         ? ('状态 ' + (status.sentStates || 0)
@@ -3290,7 +3290,7 @@ function createEcosystemConsole(c) {
         : '—'
 
       return h('div', { className: 'dw-pane' },
-        h(Card, { title: '桌面同步（协议 v1.1）', delay: 80 }, [
+        h(Card, { title: '桌面同步（协议 v1.2）', delay: 80 }, [
           h('div', { key: 'head', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 } }, [
             h('span', { key: 'st', className: 'dw-big ' + headlineClass }, headline),
             h('button', { key: 'rf', className: 'dw-btn', type: 'button', onClick: fetchStatus }, '刷新'),
@@ -3316,6 +3316,7 @@ function createEcosystemConsole(c) {
         h(Card, { title: '模拟推送活动状态（Debug）', delay: 120 }, [
           h('div', { key: 'btns', className: 'dw-setting', style: { flexWrap: 'wrap', gap: 8 } }, [
             ['idle', '待机 (idle)'],
+            ['listening', '倾听合批 (listening)'],
             ['thinking', '对话思考 (thinking)'],
             ['working', '执行工具 (working)'],
             ['autonomous', '自主思考 (autonomous)'],

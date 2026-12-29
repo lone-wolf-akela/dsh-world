@@ -1188,3 +1188,225 @@ test('desktop-sync log store persists JSONL across restarts, compacts, skips cor
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('v1.2 listening: batch wait window, renewal, V/A & reconnect, zero-wait/cancel/filter, priority, and simulate-activity', async () => {
+  const sync = startTestSync();
+  const { port } = await sync.start();
+  sync.updateState(sampleState({ sleeping: false, valence: 0.1, arousal: 0.1 }));
+
+  let quietMs = 60;
+  let autoReply = true;
+  let transportOpts!: QqTransportOptions;
+  let releaseHome: (() => void) | undefined;
+  let homeCalls = 0;
+  const fakeTransport: QqTransport = {
+    async start() {},
+    async stop() {},
+    getState: () => 'online',
+    async sendGroup() { return { messageId: 'g-out' }; },
+    async sendPrivate() { return { messageId: 'p-out' }; },
+    async getLoginInfo() { return { userId: BOT_QQ, nickname: '伊蒂娅' }; },
+  };
+  const emitter = new EventEmitter();
+  const fakeCtx = {
+    on: (name: string, fn: (...args: unknown[]) => void) => {
+      emitter.on(name, fn);
+      return () => { emitter.off(name, fn); };
+    },
+    agents: { list: () => [] },
+  } as never;
+
+  const qq = createQqNativeModule({
+    ctx: fakeCtx,
+    worldId: 'edea',
+    home: async () => {
+      homeCalls += 1;
+      await new Promise<void>(resolve => { releaseHome = resolve; });
+      throw new Error('test stop after batch seal');
+    },
+    onPrivateInbound: event => sync.publishInbound(event),
+    onPrivateOutbound: event => sync.publishOutbound(event),
+    onPrivateBatch: event => sync.handlePrivateBatch(event),
+    logger: { info() {}, warn() {}, error() {} },
+    transport: opts => { transportOpts = opts; return fakeTransport; },
+    config: () => ({
+      enabled: true,
+      wsUrl: 'ws://127.0.0.1:1',
+      accessToken: '',
+      allowPrivate: [OWNER_QQ, OTHER_QQ],
+      ownerQQ: OWNER_QQ,
+      allowGroups: ['123456'],
+      autoReply,
+      contextMessages: 6,
+      batchQuietMs: quietMs,
+      groupTrigger: 'all',
+      groupTriggers: {},
+      groupKeywords: [],
+      mutedUntil: '',
+      forwardOwn: true,
+      aliases: {},
+      bindHomeSession: 'owner',
+    }),
+  });
+  qq.start();
+  transportOpts.onSelfId?.(BOT_QQ);
+
+  const sendOwner = (id: string, text: string, time = Math.floor(Date.now() / 1000)) => {
+    transportOpts.onPrivateMessage?.({
+      kind: 'private', groupId: null, userId: OWNER_QQ, messageId: id, selfId: BOT_QQ,
+      time, text, segments: [{ type: 'text', data: { text } }],
+    });
+  };
+
+  try {
+    const c1 = await openClient(port);
+    const first = await c1.nextMessage();
+    assert.equal(first.activity, 'idle');
+
+    // 1. Consecutive 3 messages triggering renewal -> message(user) before state(listening),
+    //    only ONE continuous listening span (no intermediate idle, no duplicate listening),
+    //    V/A update during listening preserves activity='listening', and reconnect snapshot is listening.
+    const t0 = Date.now();
+    sendOwner('m1', '伊蒂娅');
+    const f2 = await c1.nextMessage();
+    const f3 = await c1.nextMessage();
+    assert.equal(f2.type, 'message');
+    assert.equal(f2.id, 'qq-in-m1');
+    assert.equal(f3.type, 'state');
+    assert.equal(f3.activity, 'listening');
+
+    await new Promise(r => setTimeout(r, 30));
+    sendOwner('m2', '帮我查一下');
+    const f4 = await c1.nextMessage();
+    assert.equal(f4.type, 'message');
+    assert.equal(f4.id, 'qq-in-m2');
+
+    // V/A update mid-batch preserves listening
+    sync.updateState(sampleState({ sleeping: false, valence: 0.25, arousal: 0.15, kind: 'commit' }));
+    const f5 = await c1.nextMessage();
+    assert.equal(f5.type, 'state');
+    assert.equal(f5.v, 0.25);
+    assert.equal(f5.activity, 'listening');
+
+    // Reconnecting client during listening gets seq=1 with activity='listening' and no replayed messages
+    const c2 = await openClient(port);
+    const c2First = await c2.nextMessage();
+    assert.equal(c2First.seq, 1);
+    assert.equal(c2First.type, 'state');
+    assert.equal(c2First.activity, 'listening');
+
+    await new Promise(r => setTimeout(r, 30));
+    sendOwner('m3', '明天杭州的天气');
+    const f6 = await c1.nextMessage();
+    assert.equal(f6.type, 'message');
+    assert.equal(f6.id, 'qq-in-m3');
+
+    // Wait for renewed timer to seal -> transitions to idle after >= ~110ms total
+    const f7 = await c1.nextMessage();
+    assert.equal(f7.type, 'state');
+    assert.equal(f7.activity, 'idle');
+    assert.ok(Date.now() - t0 >= 100, 'renewed batch must not end prematurely on old timer');
+    assert.equal(homeCalls, 1);
+    releaseHome?.();
+    await new Promise(r => setTimeout(r, 20));
+    c2.ws.close();
+    await c2.waitClose();
+
+    // 2. Zero-wait (batchQuietMs: 0), autoReply: false, group & other private produce NO listening
+    quietMs = 0;
+    sendOwner('m4', '立刻提交');
+    const f8 = await c1.nextMessage();
+    assert.equal(f8.type, 'message');
+    assert.equal(f8.id, 'qq-in-m4');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(c1.messages.length, 0, 'zero quietMs must not emit listening');
+    releaseHome?.();
+    await new Promise(r => setTimeout(r, 20));
+
+    quietMs = 80;
+    autoReply = false;
+    sendOwner('m5', '关了自动回复');
+    const f9 = await c1.nextMessage();
+    assert.equal(f9.type, 'message');
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(c1.messages.length, 0, 'autoReply=false must not emit listening');
+    autoReply = true;
+
+    transportOpts.onGroupMessage?.({
+      kind: 'group', groupId: '123456', userId: OWNER_QQ, messageId: 'g1', selfId: BOT_QQ,
+      time: Math.floor(Date.now() / 1000), text: '群里说话', segments: [{ type: 'text', data: { text: '群里说话' } }],
+    });
+    transportOpts.onPrivateMessage?.({
+      kind: 'private', groupId: null, userId: OTHER_QQ, messageId: 'o1', selfId: BOT_QQ,
+      time: Math.floor(Date.now() / 1000), text: '别人私聊', segments: [{ type: 'text', data: { text: '别人私聊' } }],
+    });
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(c1.messages.length, 0, 'group & non-owner private must not emit listening');
+
+    // 3. Priority: working > thinking > listening > autonomous > idle
+    sync.beginActivity('working', 'w1');
+    assert.equal((await c1.nextMessage()).activity, 'working');
+    sendOwner('m6', '工具执行中来信');
+    assert.equal((await c1.nextMessage()).id, 'qq-in-m6');
+    assert.equal(sync.status().activeCounts.listening, 1);
+    // Ending working while batch is still waiting reveals listening
+    sync.endActivity('working', 'w1');
+    assert.equal((await c1.nextMessage()).activity, 'listening');
+    // Batch seals -> idle
+    assert.equal((await c1.nextMessage()).activity, 'idle');
+    releaseHome?.();
+    await new Promise(r => setTimeout(r, 20));
+
+    // If working outlasts the batch wait, ending working does NOT replay listening
+    quietMs = 30;
+    sync.beginActivity('working', 'w2');
+    assert.equal((await c1.nextMessage()).activity, 'working');
+    sendOwner('m7', '短暂合批');
+    assert.equal((await c1.nextMessage()).id, 'qq-in-m7');
+    await new Promise(r => setTimeout(r, 60));
+    assert.equal(sync.status().activeCounts.listening, 0);
+    sync.endActivity('working', 'w2');
+    assert.equal((await c1.nextMessage()).activity, 'idle');
+    releaseHome?.();
+    await new Promise(r => setTimeout(r, 20));
+
+    // 4. Autonomous -> listening -> autonomous when cancelled via qq.stop()
+    quietMs = 200;
+    sync.beginActivity('autonomous', 'a1');
+    assert.equal((await c1.nextMessage()).activity, 'autonomous');
+    sendOwner('m8', '自主思考时来信');
+    assert.equal((await c1.nextMessage()).id, 'qq-in-m8');
+    assert.equal((await c1.nextMessage()).activity, 'listening');
+    qq.stop();
+    assert.equal((await c1.nextMessage()).activity, 'autonomous');
+    sync.endActivity('autonomous', 'a1');
+    assert.equal((await c1.nextMessage()).activity, 'idle');
+
+    // 5. Console simulate-activity route accepts 'listening'
+    const route = desktopSyncRoute('/dsh-world/worlds/edea', [], {
+      view: () => ({ enabled: true, running: true, status: sync.status(), startError: null, logs: sync.logs() }),
+      simulate: (role, text) => sync.simulateMessage(role, text),
+      simulateActivity: activity => sync.simulateActivity(activity),
+      clearLogs: () => sync.clearLogs(),
+    });
+    const req = Readable.from([Buffer.from(JSON.stringify({ activity: 'listening' }))]) as unknown as Record<string, unknown>;
+    req.method = 'POST';
+    req.url = '/dsh-world/worlds/edea/desktop-sync/simulate-activity';
+    req.headers = { host: '127.0.0.1:3080', [WRITE_HEADER]: '1' };
+    let statusCode = 0;
+    let body = '';
+    await route.handler(req as never, {
+      writeHead(code: number) { statusCode = code; },
+      end(chunk?: string) { body = String(chunk ?? ''); },
+    } as never);
+    assert.equal(statusCode, 200);
+    assert.equal(JSON.parse(body).state.activity, 'listening');
+    assert.equal((await c1.nextMessage()).activity, 'listening');
+
+    c1.ws.close();
+    await c1.waitClose();
+  } finally {
+    qq.stop();
+    await sync.stop();
+  }
+});

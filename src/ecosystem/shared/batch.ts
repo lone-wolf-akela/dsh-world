@@ -5,13 +5,52 @@
  */
 /** The longest a batch waits from its first message, so a quiet window past it changes nothing. */
 export const MAX_BATCH_MS = 30_000;
-export function createBatcher<T>(options: { quietMs(): number; maxMs?: number; sentAt?(item: T): number | undefined; flush(key: string, items: T[]): void }) {
+
+export interface BatchStateEvent<T> {
+  phase: 'begin' | 'renew' | 'end';
+  key: string;
+  batchId: string;
+  items: readonly T[];
+  waitMs?: number;
+  reason?: 'flush' | 'clear' | 'cap';
+}
+
+let nextBatcherInstance = 0;
+
+export function createBatcher<T>(options: {
+  quietMs(): number;
+  maxMs?: number;
+  sentAt?(item: T): number | undefined;
+  flush(key: string, items: T[]): void;
+  onBatchState?(event: BatchStateEvent<T>): void;
+}) {
   const maxMs = options.maxMs ?? MAX_BATCH_MS;
-  interface Batch { items: T[]; since: number; firstSentAt?: number; lastSentAt?: number; timer?: ReturnType<typeof setTimeout> }
+  const instanceId = ++nextBatcherInstance;
+  let nextBatchSeq = 0;
+  interface Batch {
+    id: string;
+    gen: number;
+    items: T[];
+    since: number;
+    firstSentAt?: number;
+    lastSentAt?: number;
+    timer?: ReturnType<typeof setTimeout>;
+    waiting: boolean;
+  }
   const open = new Map<string, Batch>();
-  function finish(key: string, batch: Batch): void {
+  function emitState(event: BatchStateEvent<T>): void {
+    try {
+      options.onBatchState?.(event);
+    } catch { /* isolate batch observer */ }
+  }
+  function finish(key: string, batch: Batch, reason: 'flush' | 'cap' = 'flush'): void {
     clearTimeout(batch.timer);
+    batch.timer = undefined;
     open.delete(key);
+    if (batch.waiting) {
+      batch.waiting = false;
+      emitState({ phase: 'end', key, batchId: batch.id, items: batch.items, reason });
+    }
     options.flush(key, batch.items);
   }
   return {
@@ -25,21 +64,61 @@ export function createBatcher<T>(options: { quietMs(): number; maxMs?: number; s
         (batch.lastSentAt !== undefined && Math.abs(sentAt - batch.lastSentAt) > sendGapMs)
         || (batch.firstSentAt !== undefined && Math.abs(sentAt - batch.firstSentAt) > maxMs)
       )) {
-        finish(key, batch);
+        finish(key, batch, 'flush');
         batch = undefined;
       }
-      batch ??= { items: [], since: now };
+      batch ??= { id: `${instanceId}:${++nextBatchSeq}`, gen: 0, items: [], since: now, waiting: false };
       if (sentAt !== undefined) {
         batch.firstSentAt ??= sentAt;
         batch.lastSentAt = sentAt;
       }
       batch.items.push(item);
       clearTimeout(batch.timer);
-      batch.timer = setTimeout(finish, Math.max(0, Math.min(quietMs, maxMs - (now - batch.since))), key, batch);
-      open.set(key, batch);
+      const waitMs = Math.max(0, Math.min(quietMs, maxMs - (now - batch.since)));
+      const expectedGen = ++batch.gen;
+      const targetBatch = batch;
+      open.set(key, targetBatch);
+      if (waitMs <= 0) {
+        if (targetBatch.waiting) {
+          targetBatch.waiting = false;
+          emitState({ phase: 'end', key, batchId: targetBatch.id, items: targetBatch.items, reason: 'cap' });
+        }
+        targetBatch.timer = setTimeout(() => {
+          if (open.get(key) !== targetBatch || targetBatch.gen !== expectedGen) return;
+          finish(key, targetBatch, 'flush');
+        }, 0);
+        return;
+      }
+      targetBatch.timer = setTimeout(() => {
+        if (open.get(key) !== targetBatch || targetBatch.gen !== expectedGen) return;
+        finish(key, targetBatch, 'flush');
+      }, waitMs);
+      if (!targetBatch.waiting) {
+        targetBatch.waiting = true;
+        emitState({ phase: 'begin', key, batchId: targetBatch.id, items: targetBatch.items, waitMs });
+      } else {
+        emitState({ phase: 'renew', key, batchId: targetBatch.id, items: targetBatch.items, waitMs });
+      }
     },
     /** Conversations with words still gathering. */
     get size() { return open.size; },
-    clear(): void { for (const batch of open.values()) clearTimeout(batch.timer); open.clear(); },
+    listWaiting(): Array<{ key: string; batchId: string; items: readonly T[] }> {
+      const result: Array<{ key: string; batchId: string; items: readonly T[] }> = [];
+      for (const [key, batch] of open.entries()) {
+        if (batch.waiting) result.push({ key, batchId: batch.id, items: batch.items });
+      }
+      return result;
+    },
+    clear(): void {
+      const snapshot = [...open.entries()];
+      for (const [, batch] of snapshot) clearTimeout(batch.timer);
+      open.clear();
+      for (const [key, batch] of snapshot) {
+        if (batch.waiting) {
+          batch.waiting = false;
+          emitState({ phase: 'end', key, batchId: batch.id, items: batch.items, reason: 'clear' });
+        }
+      }
+    },
   };
 }

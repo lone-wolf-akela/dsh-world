@@ -15,7 +15,7 @@ import { dirname } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import type { CfcStateSample } from 'dsh-world-core/internal/senses/cfc/controller';
-import type { QqPrivateSyncInbound, QqPrivateSyncOutbound } from '../qq-native/index.ts';
+import type { QqPrivateBatchEvent, QqPrivateSyncInbound, QqPrivateSyncOutbound } from '../qq-native/index.ts';
 import {
   DEDUP_CACHE_LIMIT,
   KEY_HEADER_NAME,
@@ -46,6 +46,7 @@ import {
 } from './protocol.ts';
 
 export type { DesktopSyncActivity, RawDesktopSyncConfig, SyncStateSnapshot } from './protocol.ts';
+export type DesktopSyncActiveKind = 'working' | 'thinking' | 'listening' | 'autonomous';
 
 export interface DesktopSyncClientInfo {
   id: string;
@@ -108,7 +109,7 @@ export interface DesktopSyncStatus {
   simulatedMessages: number;
   lastError: string | null;
   currentState: (SyncStateSnapshot & { updatedAt: string | null }) | null;
-  activeCounts: { working: number; thinking: number; autonomous: number };
+  activeCounts: { working: number; thinking: number; listening: number; autonomous: number };
   debugActivity: DesktopSyncActivity | null;
   clients: DesktopSyncClientInfo[];
 }
@@ -408,18 +409,23 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
   const seenIds = new Set<string>();
   const activeWorking = new Set<string>();
   const activeThinking = new Set<string>();
+  const activeListening = new Set<string>();
   const activeAutonomous = new Set<string>();
   let debugActivity: DesktopSyncActivity | null = null;
   let nextClientSeq = 1;
 
-  function activitySet(kind: 'working' | 'thinking' | 'autonomous'): Set<string> {
-    return kind === 'working' ? activeWorking : kind === 'thinking' ? activeThinking : activeAutonomous;
+  function activitySet(kind: DesktopSyncActiveKind): Set<string> {
+    if (kind === 'working') return activeWorking;
+    if (kind === 'thinking') return activeThinking;
+    if (kind === 'listening') return activeListening;
+    return activeAutonomous;
   }
 
   function computeActivity(): DesktopSyncActivity {
     if (debugActivity !== null) return debugActivity;
     if (activeWorking.size > 0) return 'working';
     if (activeThinking.size > 0) return 'thinking';
+    if (activeListening.size > 0) return 'listening';
     if (activeAutonomous.size > 0) return 'autonomous';
     return 'idle';
   }
@@ -723,6 +729,22 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
     }
   }
 
+  function beginActivity(kind: DesktopSyncActiveKind, token: string): void {
+    if (stopped || !token) return;
+    const clearedDebug = debugActivity !== null;
+    if (clearedDebug) debugActivity = null;
+    const set = activitySet(kind);
+    const added = !set.has(token);
+    set.add(token);
+    if (added || clearedDebug) syncActivityIfChanged();
+  }
+
+  function endActivity(kind: DesktopSyncActiveKind, token: string): void {
+    if (stopped || !token) return;
+    const removed = activitySet(kind).delete(token);
+    if (removed) syncActivityIfChanged();
+  }
+
   return {
     async start(): Promise<{ port: number }> {
       if (httpServer) return { port: boundPort };
@@ -804,6 +826,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
       seenIds.clear();
       activeWorking.clear();
       activeThinking.clear();
+      activeListening.clear();
       activeAutonomous.clear();
       debugActivity = null;
       if (wasServing) appendLog('info', 'lifecycle', '服务已停止监听');
@@ -844,20 +867,24 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
       }
     },
 
-    beginActivity(kind: 'working' | 'thinking' | 'autonomous', token: string): void {
-      if (stopped || !token) return;
-      const clearedDebug = debugActivity !== null;
-      if (clearedDebug) debugActivity = null;
-      const set = activitySet(kind);
-      const added = !set.has(token);
-      set.add(token);
-      if (added || clearedDebug) syncActivityIfChanged();
-    },
+    beginActivity,
 
-    endActivity(kind: 'working' | 'thinking' | 'autonomous', token: string): void {
-      if (stopped || !token) return;
-      const removed = activitySet(kind).delete(token);
-      if (removed) syncActivityIfChanged();
+    endActivity,
+
+    handlePrivateBatch(event: QqPrivateBatchEvent): void {
+      if (stopped || !cfg) return;
+      if (event.accountId !== cfg.botQQ || event.peerId !== cfg.ownerQQ) return;
+      const token = `qq-batch:${event.batchId}`;
+      if (event.phase === 'begin') {
+        appendLog('info', 'state', `合批等待开始 batch=${event.batchId} waitMs=${event.waitMs ?? 0}`);
+        beginActivity('listening', token);
+      } else if (event.phase === 'renew') {
+        appendLog('info', 'state', `合批等待续期 batch=${event.batchId} waitMs=${event.waitMs ?? 0}`);
+        beginActivity('listening', token);
+      } else if (event.phase === 'end') {
+        appendLog('info', 'state', `合批等待结束 batch=${event.batchId} reason=${event.reason ?? 'flush'}`);
+        endActivity('listening', token);
+      }
     },
 
     publishInbound(event: QqPrivateSyncInbound): void {
@@ -913,7 +940,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
         throw new Error('作息状态尚未就绪，暂不能推送 state');
       }
       if (!isDesktopSyncActivity(activity)) {
-        throw new Error('activity 必须是 idle、thinking、working 或 autonomous');
+        throw new Error('activity 必须是 idle、thinking、working、listening 或 autonomous');
       }
       debugActivity = activity === 'idle' ? null : activity;
       const effective = computeActivity();
@@ -955,6 +982,7 @@ export function createDesktopSync(deps: DesktopSyncDeps) {
         activeCounts: {
           working: activeWorking.size,
           thinking: activeThinking.size,
+          listening: activeListening.size,
           autonomous: activeAutonomous.size,
         },
         debugActivity,

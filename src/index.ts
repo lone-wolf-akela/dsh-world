@@ -396,6 +396,9 @@ export function apply(ctx: Context, config: Config): void {
           }
           desktopSync = sync;
           unsubscribeDesktopSyncCfc = unsubscribe;
+          for (const batch of qqNative?.activePrivateBatches() ?? []) {
+            sync.handlePrivateBatch(batch);
+          }
           detachDesktopSyncActivity = attachDesktopSyncActivity({
             ctx: lifeCtx,
             botQQ: (dsCfg.botQQ ?? '').trim(),
@@ -444,6 +447,7 @@ export function apply(ctx: Context, config: Config): void {
             partnerSent(text, at, proactive) { if (core.life() === current) current.contact?.sent('QQ', text, at, proactive); },
             onPrivateInbound: event => desktopSync?.publishInbound(event),
             onPrivateOutbound: event => desktopSync?.publishOutbound(event),
+            onPrivateBatch: event => desktopSync?.handlePrivateBatch(event),
             commandReply,
             async wakeForQzone() {
               if (core.life() !== current || !power.running() || !power.qqEnabled() || !current.cfcCanWake()) return false;

@@ -51,11 +51,11 @@ export interface ValidatedDesktopSyncConfig {
   maxConnections: number;
 }
 
-export type DesktopSyncActivity = 'idle' | 'thinking' | 'working' | 'autonomous';
-export const VALID_ACTIVITIES: readonly DesktopSyncActivity[] = ['idle', 'thinking', 'working', 'autonomous'];
+export type DesktopSyncActivity = 'idle' | 'thinking' | 'working' | 'listening' | 'autonomous';
+export const VALID_ACTIVITIES: readonly DesktopSyncActivity[] = ['idle', 'thinking', 'working', 'listening', 'autonomous'];
 
 export function isDesktopSyncActivity(value: unknown): value is DesktopSyncActivity {
-  return value === 'idle' || value === 'thinking' || value === 'working' || value === 'autonomous';
+  return value === 'idle' || value === 'thinking' || value === 'working' || value === 'listening' || value === 'autonomous';
 }
 
 export interface SyncStateSnapshot {

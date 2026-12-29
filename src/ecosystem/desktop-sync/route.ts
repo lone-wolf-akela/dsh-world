@@ -82,7 +82,7 @@ export function desktopSyncRoute(
           }
           const activity = body?.activity;
           if (!isDesktopSyncActivity(activity)) {
-            sendJson(res, bad("activity 必须是 'idle'、'thinking'、'working' 或 'autonomous'"));
+            sendJson(res, bad("activity 必须是 'idle'、'thinking'、'working'、'listening' 或 'autonomous'"));
             return;
           }
           try {
