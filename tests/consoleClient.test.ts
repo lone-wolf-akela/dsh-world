@@ -660,6 +660,10 @@ test('album shows metadata first, loads one selected image and paginates with th
   assert.equal(tree.find(el => el.type === 'img')!.props!.src, '/dsh-world/worlds/fish/console/photo?id=photo-1');
   tree.find(el => el.type === 'button' && text(el) === '下一页')!.props!.onClick(); render();
   assert.match(calls.at(-1)!, /offset=12/); assert.equal(tree.some(el => el.type === 'img'), false);
+  at = 0; effectAt = 0;
+  const disabledTree = expand(component({ zone: 'UTC', tick: 0, enabled: false }));
+  assert.match(text(disabledTree), /photos\.enabled: false/);
+  assert.match(text(disabledTree), /以下为只读记录/);
 });
 
 test('today\'s spend lists three conversations a page, newest first', async () => {
@@ -722,11 +726,12 @@ test('the module switches say what is on and what is off', async () => {
   assert.match(noBrowser, /我的浏览器 · 这台电脑用不了开启这台电脑上找不到 Edge 或 Chrome，我的浏览器要用其中一个。/, 'no browser on this machine: said, not offered as a config line');
   assert.doesNotMatch(elsewhere, /关闭后台前台/);
   const desktop = (d: object, f: object = { available: false, enabled: false, running: false }) => render({ wechat: { available: false, enabled: false, running: false }, qq: { available: false, enabled: false, running: false }, computer: { available: true, enabled: true, running: true }, desktop: d, foreground: f });
-  // One row for her use of the computer: off, background or foreground, and what the mode on means.
-  assert.match(desktop({ available: true, enabled: false, running: false }), /我用电脑 · 已关闭关闭后台前台我用不了你的电脑。$/);
-  assert.match(desktop({ available: true, enabled: true, running: true }), /我用电脑 · 后台模式关闭后台前台后台模式下，我每次只看一个窗口的截图[^]*连按两下 Esc/);
-  assert.match(desktop({ available: true, enabled: true, running: true }, { available: true, enabled: true, running: true }), /我用电脑 · 前台模式[^]*前台模式下，我看整个屏幕[^]*确认一次管理员权限/);
-  assert.doesNotMatch(desktop({ available: true, enabled: true, running: true }, { available: true, enabled: true, running: true }), /前台模式 · /, 'no second row for it');
+  // One row for her use of the computer: Windows offers off / official / foreground (no old background mode).
+  assert.match(desktop({ available: true, enabled: false, running: false }), /我用电脑 · 已关闭关闭官方前台我用不了你的电脑。/);
+  assert.match(desktop({ available: true, enabled: true, running: false }), /我用电脑 · 等待官方「电脑使用」或切到前台关闭官方前台/);
+  assert.match(desktop({ available: true, enabled: true, running: true, official: 'ready', backend: 'official' }), /我用电脑 · 官方电脑使用（增强）关闭官方前台当前由 DSH 官方「电脑使用」接管/);
+  assert.match(desktop({ available: true, enabled: true, running: true, backend: 'foreground' }, { available: true, enabled: true, running: true }), /我用电脑 · 前台模式[^]*前台模式下，我看整个屏幕[^]*确认一次管理员权限/);
+  assert.doesNotMatch(desktop({ available: true, enabled: true, running: true, backend: 'foreground' }, { available: true, enabled: true, running: true }), /前台模式 · /, 'no second row for it');
   assert.match(on, /微信 · 运行中/); assert.match(on, /wechat_send/); assert.match(on, /QQ · 运行中/);
   assert.match(render({ wechat: { available: false, enabled: false, running: false }, qq: { available: false, enabled: false, running: false }, cottage: { available: false, enabled: false, running: false } }), /我住进小屋 · 未安装开启小屋还没装：先在顶部「小屋」标签里安装/, 'the cottage row is listed before the room is installed');
   const off = render({ wechat: { available: true, enabled: false, running: false }, qq: { available: true, enabled: false, running: false } });
@@ -1276,7 +1281,7 @@ test('Health shows 运行中 for running legacy observeOnly world and VaCfc reje
   assert.match(lastStatus, /请填入/);
 });
 
-test('Overview renders dayPlan under 今日安排 inside Home card instead of a standalone 今日生活安排 card or 最近 row', async () => {
+test('Overview Home card omits removed 今日生活安排 and 今日安排 rows as well as 最近', async () => {
   const source = await readFile('client/index.js', 'utf8');
   let loaded: { factory: (req: (n: string) => unknown) => { __test: (id: string) => Record<string, unknown> } } | undefined;
   const react = {
@@ -1306,45 +1311,118 @@ test('Overview renders dayPlan under 今日安排 inside Home card instead of a 
 
   const baseSnap = {
     worldId: 'fish', timeZone: 'Asia/Shanghai', now: '2026-12-16T03:00:00Z', running: true,
-    health: [], memory: { turns: 0, windowTurns: 100, approxTokens: 0, records: 0, sessions: 0 },
+    health: [], memory: { enabled: true, turns: 0, windowTurns: 100, approxTokens: 0, records: 0, sessions: 0 },
     budget: { daily: null, today: 0 },
+    workspace: { defaultPermission: 'danger-full-access', options: [{ value: 'danger-full-access', name: '全部权限' }] },
+    compactAfterReview: true,
+    continuityCompaction: false,
+    homeCompaction: 'world',
     life: {
       homeSessionId: 'session-12345678', status: 'idle', alarm: null, review: null,
       recentWakes: [{ deliveredAt: '2026-12-16T01:00:00Z', source: 'alarm', lateMs: 0 }],
-      dayPlan: {
-        day: '2026-12-16',
-        items: [
-          { at: '2026-12-16T02:00:00Z', note: '吃午饭', status: 'delivered', label: '准点' },
-          { at: '2026-12-16T06:00:00Z', note: '看书', status: 'pending' },
-        ],
-      },
     },
   };
   const vdom = react.createElement(tested.Overview as never, { snap: baseSnap, refresh: () => {} });
   const overviewText = text(vdom);
-  assert.doesNotMatch(overviewText, /今日生活安排/);
-  assert.match(overviewText, /今日安排/);
-  assert.match(overviewText, /吃午饭（准点）/);
-  assert.match(overviewText, /看书/);
+  assert.doesNotMatch(overviewText, /今日生活安排|今日安排/);
   const cards = flatten(vdom).filter(el => el.type === 'section');
   const homeCard = cards.find(c => text(c).startsWith('家'));
   assert.ok(homeCard, 'Home card exists');
   const homeText = text(homeCard);
-  assert.match(homeText, /今日安排/);
-  assert.match(homeText, /吃午饭（准点）/);
-  assert.doesNotMatch(homeText, /最近|alarm/);
+  assert.match(homeText, /下次回顾/);
+  assert.match(homeText, /记忆系统/);
+  assert.match(homeText, /工作区权限/);
+  assert.match(homeText, /回顾后自动压缩/);
+  assert.match(homeText, /连续性压缩/);
+  assert.doesNotMatch(homeText, /今日安排|最近|alarm/);
+  assert.equal(cards.filter(c => text(c).startsWith('工作区权限')).length, 0, 'workspace permission is embedded inside 家 without a separate card heading');
+  assert.equal(cards.filter(c => text(c).startsWith('回顾后自动压缩')).length, 0, 'compact-after-review is embedded inside 家 without a separate card heading');
+  assert.equal(flatten(homeCard).filter(el => el.type === 'h4').length, 1, 'only 家 keeps a card heading');
+  // Without life, 家 still hosts the toggles so users can configure pure chat before starting.
+  const noLifeVdom = react.createElement(tested.Overview as never, { snap: { ...baseSnap, life: null }, refresh: () => {} });
+  const noLifeHome = flatten(noLifeVdom).filter(el => el.type === 'section').find(c => text(c).startsWith('家'));
+  assert.ok(noLifeHome, 'Home card remains visible without life');
+  assert.match(text(noLifeHome), /记忆系统.*工作区权限.*回顾后自动压缩.*连续性压缩/);
+});
 
-  const emptyPlanText = text(react.createElement(tested.Overview as never, {
-    snap: { ...baseSnap, life: { ...baseSnap.life, dayPlan: { day: '2026-12-16', items: [] } } },
-    refresh: () => {},
-  }));
-  assert.match(emptyPlanText, /今日安排.*今天没有预定安排/);
+test('MemorySwitch posts memory.enabled changes and displays refusal errors', async () => {
+  type El = { type: unknown; props: Record<string, any> | null; children: unknown[] };
+  const states: unknown[] = [];
+  let at = 0, refreshed = 0, error = '';
+  const requests: { url: string; options: any }[] = [];
+  const react = {
+    createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
+    useState(init: unknown) { const index = at++; if (!(index in states)) states[index] = init; return [states[index], (value: unknown) => { states[index] = value; }]; },
+  };
+  let loaded: { factory: (require: (name: string) => unknown) => { __test: (worldId: string) => { MemorySwitch: (props: unknown) => unknown } } } | undefined;
+  runInNewContext(await readFile('client/index.js', 'utf8'), {
+    window: { __ModuleLoader__: { load: (entry: typeof loaded) => { loaded = entry; } } },
+    fetch: async (url: string, options: unknown) => { requests.push({ url, options }); return { ok: !error, status: error ? 400 : 200, json: async () => error ? { error } : { ok: true } }; },
+  });
+  const component = loaded!.factory(() => react).__test('fish').MemorySwitch;
+  const expand = (value: unknown): El[] => {
+    if (Array.isArray(value)) return value.flatMap(expand);
+    if (!value || typeof value !== 'object') return [];
+    const el = value as El;
+    return typeof el.type === 'function' ? expand(el.type({ ...el.props, children: el.children })) : [el, ...el.children.flatMap(expand)];
+  };
+  const text = (value: unknown): string => Array.isArray(value) ? value.map(text).join('') : value && typeof value === 'object' ? text((value as El).children) : value == null || typeof value === 'boolean' ? '' : String(value);
+  let on = true, tree: El[] = [];
+  const render = () => { at = 0; tree = expand(component({ on, onSaved: () => { refreshed++; } })); };
+  const box = () => tree.find(el => el.type === 'input')!;
+  render();
+  assert.equal(box().props!.checked, true); assert.match(text(tree), /记忆系统.*已开启/); assert.match(text(tree), /关闭外部渠道即为纯聊天/);
+  box().props!.onChange({ target: { checked: false } }); render(); assert.equal(box().props!.disabled, true);
+  await new Promise(setImmediate); render();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/dsh-world/worlds/fish/console/memory');
+  assert.deepEqual(JSON.parse(requests[0].options.body), { enabled: false });
+  assert.equal(refreshed, 1); assert.match(text(tree), /配合关闭外部渠道即为纯聊天/);
+  on = false; error = '保存失败';
+  box().props!.onChange({ target: { checked: true } }); await new Promise(setImmediate); render();
+  assert.match(text(tree), /保存失败/); assert.equal(refreshed, 1);
+});
 
-  const noPlanText = text(react.createElement(tested.Overview as never, {
-    snap: { ...baseSnap, life: { ...baseSnap.life, dayPlan: undefined } },
-    refresh: () => {},
-  }));
-  assert.match(noPlanText, /今日安排—/);
+test('ContinuityCompaction saves on dsh-world compaction and disables cleanly on host compaction (#250)', async () => {
+  type El = { type: unknown; props: Record<string, any> | null; children: unknown[] };
+  const states: unknown[] = [];
+  let at = 0, refreshed = 0;
+  const requests: { url: string; options: any }[] = [];
+  const react = {
+    createElement: (type: unknown, props: unknown, ...children: unknown[]) => ({ type, props, children }),
+    useState(init: unknown) { const index = at++; if (!(index in states)) states[index] = init; return [states[index], (value: unknown) => { states[index] = value; }]; },
+  };
+  let loaded: { factory: (require: (name: string) => unknown) => { __test: (worldId: string) => { ContinuityCompaction: (props: unknown) => unknown } } } | undefined;
+  runInNewContext(await readFile('client/index.js', 'utf8'), {
+    window: { __ModuleLoader__: { load: (entry: typeof loaded) => { loaded = entry; } } },
+    fetch: async (url: string, options: unknown) => { requests.push({ url, options }); return { ok: true, status: 200, json: async () => ({ ok: true }) }; },
+  });
+  const component = loaded!.factory(() => react).__test('fish').ContinuityCompaction;
+  const expand = (value: unknown): El[] => {
+    if (Array.isArray(value)) return value.flatMap(expand);
+    if (!value || typeof value !== 'object') return [];
+    const el = value as El;
+    return typeof el.type === 'function' ? expand(el.type({ ...el.props, children: el.children })) : [el, ...el.children.flatMap(expand)];
+  };
+  const text = (value: unknown): string => Array.isArray(value) ? value.map(text).join('') : value && typeof value === 'object' ? text((value as El).children) : value == null || typeof value === 'boolean' ? '' : String(value);
+  let tree: El[] = [];
+  const render = (props: object) => { at = 0; tree = expand(component({ onSaved: () => { refreshed++; }, ...props })); };
+  const box = () => tree.find(el => el.type === 'input')!;
+
+  render({ on: true, homeCompaction: 'host' });
+  assert.equal(box().props!.disabled, true);
+  assert.equal(box().props!.checked, true, 'saved preference stays visible when host compaction is active');
+  assert.match(text(tree), /仅 dsh-world 压缩生效/);
+  assert.match(text(tree), /切换到 dsh-world 预设/);
+
+  render({ on: false, homeCompaction: 'world' });
+  assert.equal(box().props!.disabled, false);
+  box().props!.onChange({ target: { checked: true } });
+  await new Promise(setImmediate);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/dsh-world/worlds/fish/console/continuity-compaction');
+  assert.deepEqual(JSON.parse(requests[0].options.body), { on: true });
+  assert.equal(refreshed, 1);
 });
 
 test('Health displays concrete VA-CfC live coordinates when cfc.state is present', async () => {
@@ -1572,6 +1650,9 @@ test('Console top tabs include 手机端 pointing to the standalone dsh-an-shore
   assert.match(phoneText, /dsh-an-shore/);
   assert.match(phoneText, /https:\/\/github\.com\/lin12318nnn\/dsh-an-shore/);
   assert.match(phoneText, /worldId: whaledream/);
+  assert.match(phoneText, /shoreHost: true/);
+  assert.match(phoneText, /\/an\/<secret>\/pair/);
+  assert.match(phoneText, /an-shore-host\/easytier\//);
 });
 
 test('Console top tabs include 桌面同步 with status, simulate form, and logs view', async () => {
@@ -1740,8 +1821,8 @@ test('VA-CfC tab draws the mood trail as an accessible V-A plot', async () => {
   ] }));
   const svg = all(plot, el => el.type === 'svg')[0];
   assert.equal(svg.props!.role, 'img');
-  assert.match(String(svg.props!['aria-label']), /3 个点/);
-  assert.equal(all(plot, el => el.type === 'line' && el.props?.className === 'dw-va-path').length, 2);
+  assert.match(String(svg.props!['aria-label']), /2 个点/);
+  assert.equal(all(plot, el => el.type === 'line' && el.props?.className === 'dw-va-path').length, 1);
   assert.equal(all(plot, el => el.type === 'circle' && el.props?.className === 'dw-va-event').length, 2);
   assert.match(text(plot), /愉快 · 激动/);
   assert.match(text(plot), /聊天/);
@@ -1752,6 +1833,10 @@ test('VA-CfC tab draws the mood trail as an accessible V-A plot', async () => {
 
 test('TrailPlot separates the now marker and TrailSumChart plots V+A over time with category colors and hover tooltip', async () => {
   const source = await readFile('client/index.js', 'utf8');
+  assert.match(source, /\.dw-va-now-ring\{[^}]*outline:none/, 'focusing the SVG current-point ring must suppress browser default outline in small viewBox coordinates');
+  assert.match(source, /\.dw-va-now-ring:hover,\.dw-va-now-ring:focus-visible\{[^}]*outline:none/);
+  assert.match(source, /\.dw-va-event\{[^}]*outline:none/, 'focusing event dots must suppress browser default outline');
+  assert.match(source, /\.dw-va-hit\{[^}]*outline:none/, 'focusing hit circles must suppress browser default outline');
   type El = { type: unknown; props: Record<string, unknown> | null; children: unknown[] };
   const slots: unknown[] = [];
   let at = 0;
@@ -1810,7 +1895,8 @@ test('TrailPlot separates the now marker and TrailSumChart plots V+A over time w
   const hits = all(line, el => el.type === 'circle' && el.props?.className === 'dw-va-hit');
   assert.equal(hits.length, 5);
   assert.match(text(hits[1]!), /自主思考/);
-  assert.match(text(hits[1]!), /V -0\.10 A \+0\.30 · V\+A \+0\.20/);
+  assert.match(text(hits[1]!), /V -0\.10 A \+0\.30/);
+  assert.doesNotMatch(text(hits[1]!), /V\+A/);
   assert.match(text(hits[2]!), /分享（CfC 推送）/);
   assert.match(text(hits[3]!), /闹钟（自定钟）/);
 
@@ -1819,9 +1905,116 @@ test('TrailPlot separates the now marker and TrailSumChart plots V+A over time w
   const tip = all(withTip, el => el.props?.role === 'tooltip')[0];
   assert.ok(tip);
   assert.match(text(tip), /分享（CfC 推送）/);
-  assert.match(text(tip), /V \+0\.40 · A \+0\.20 · V\+A \+0\.60/);
+  assert.match(text(tip), /V \+0\.40 · A \+0\.20/);
+  assert.doesNotMatch(text(tip), /V\+A/);
   (hits[2]!.props!.onMouseLeave as () => void)();
   assert.equal(all(renderLine(), el => el.props?.role === 'tooltip').length, 0);
+
+  // 2b. Drift points without a kind are ignored, and clicking a dot notifies onSelect + highlights it.
+  const picked: unknown[] = [];
+  slots.length = 0;
+  const renderSelect = () => {
+    at = 0;
+    return expand(react.createElement(tested.TrailSumChart as never, {
+      zone: 'Asia/Tokyo',
+      points: [{ t: '2026-12-21T09:59:00+09:00', v: .9, a: .9 }, ...points],
+      now,
+      selectedKey: `${points[1].t}|${points[1].k}`,
+      onSelect: (item: unknown) => picked.push(item),
+    }));
+  };
+  const selectLine = renderSelect();
+  assert.equal(all(selectLine, el => el.type === 'circle' && el.props?.className === 'dw-va-hit').length, 5);
+  assert.equal(all(selectLine, el => el.type === 'circle' && el.props?.className === 'dw-va-line-sel').length, 1);
+  (all(selectLine, el => el.type === 'circle' && el.props?.className === 'dw-va-hit')[1]!.props!.onClick as () => void)();
+  assert.equal(picked.length, 1);
+  assert.deepEqual({ ...(picked[0] as Record<string, unknown>) }, { t: points[1].t, v: points[1].v, a: points[1].a, k: points[1].k, isNow: false });
+
+  // 2c. Wheel zoom narrows the time axis without passive scroll bleed and reveals the reset button.
+  const wheelListeners: Array<{ type: string; fn: (e: unknown) => void; opts: unknown }> = [];
+  const effects: (() => void | (() => void))[] = [];
+  const zoomReact = {
+    ...react,
+    useEffect: (fn: () => void | (() => void)) => { effects.push(fn); },
+    useRef: (current: unknown) => ({ current }),
+  };
+  let zoomLoaded: typeof loaded;
+  runInNewContext(source, { fetch: async () => ({ ok: true, json: async () => ({}) }), window: { __ModuleLoader__: { load: (e: typeof loaded) => { zoomLoaded = e; } } } });
+  const zoomTested = zoomLoaded!.factory(() => zoomReact).__test('fish') as { TrailSumChart: unknown };
+  slots.length = 0;
+  const renderZoom = () => { at = 0; return expand(zoomReact.createElement(zoomTested.TrailSumChart as never, { zone: 'Asia/Tokyo', points, now })); };
+  const initialZoom = renderZoom();
+  const initialSvg = all(initialZoom, el => el.type === 'svg')[0];
+  const refObj = initialSvg.props!.ref as { current: unknown };
+  refObj.current = {
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 440, height: 310 }),
+    addEventListener: (type: string, fn: (e: unknown) => void, opts: unknown) => wheelListeners.push({ type, fn, opts }),
+    removeEventListener: () => {},
+  };
+  effects.splice(0).forEach(fn => fn());
+  assert.equal(wheelListeners.length, 1);
+  assert.equal(wheelListeners[0].type, 'wheel');
+  assert.equal((wheelListeners[0].opts as { passive?: boolean }).passive, false);
+  let prevented = false;
+  wheelListeners[0].fn({ clientX: 220, deltaY: -120, preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true);
+  const zoomed = renderZoom();
+  assert.match(text(zoomed), /1\.3×/);
+  assert.match(text(zoomed), /重置/);
+
+  // 2d. MoodTrail displays the clicked point's full innerVoice above both charts and clears it on close.
+  const voiceUrls: string[] = [];
+  const mtSlots: unknown[] = [];
+  const mtEffects: (() => void | (() => void))[] = [];
+  let mtAt = 0;
+  const mtReact = {
+    createElement: react.createElement,
+    useState(init: unknown) {
+      const i = mtAt++;
+      if (!(i in mtSlots)) mtSlots[i] = typeof init === 'function' ? (init as () => unknown)() : init;
+      return [mtSlots[i], (v: unknown) => { mtSlots[i] = typeof v === 'function' ? (v as (cur: unknown) => unknown)(mtSlots[i]) : v; }];
+    },
+    useEffect: (fn: () => void | (() => void)) => { mtEffects.push(fn); },
+    useRef: (current: unknown) => ({ current }),
+  };
+  let mtLoaded: typeof loaded;
+  runInNewContext(source, {
+    fetch: async (url: string) => {
+      voiceUrls.push(url);
+      if (url.includes('/cfc/voice')) return { ok: true, json: async () => ({ t: points[1].t, k: points[1].k, innerVoice: '刚才那句让我安静想了一会儿。' }) };
+      return { ok: true, json: async () => ({ points }) };
+    },
+    window: { __ModuleLoader__: { load: (e: typeof loaded) => { mtLoaded = e; } } },
+  });
+  const mtTested = mtLoaded!.factory(() => mtReact).__test('fish') as { MoodTrail: unknown };
+  const renderMt = () => {
+    mtAt = 0;
+    return expand(mtReact.createElement(mtTested.MoodTrail as never, { zone: 'Asia/Tokyo', cfc: { running: true, state: { ts: now.t, valence: now.v, arousal: now.a } } }));
+  };
+  renderMt();
+  mtEffects.splice(0).forEach(fn => fn());
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const mtWithPoints = renderMt();
+  const container = all(mtWithPoints, el => el.props?.className === 'dw-va-container')[0];
+  assert.ok(container);
+  assert.equal(container.children[1] && (container.children[1] as El).props?.className, 'dw-va-charts');
+  const mtHits = all(mtWithPoints, el => el.type === 'circle' && el.props?.className === 'dw-va-hit');
+  (mtHits[1]!.props!.onClick as () => void)();
+  renderMt();
+  mtEffects.splice(0).forEach(fn => fn());
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const mtSelected = renderMt();
+  const selContainer = all(mtSelected, el => el.props?.className === 'dw-va-container')[0];
+  const voiceBox = selContainer.children[0] as El;
+  assert.equal(voiceBox.props?.className, 'dw-va-voice-box');
+  assert.equal((selContainer.children[1] as El).props?.className, 'dw-va-charts');
+  assert.match(text(voiceBox), /刚才那句让我安静想了一会儿。/);
+  assert.match(text(voiceBox), /V -0\.10 · A \+0\.30/);
+  assert.doesNotMatch(text(voiceBox), /V\+A/);
+  assert.ok(voiceUrls.some(u => u.includes('/cfc/voice?t=')));
+  const closeBtn = all(voiceBox, el => el.type === 'button' && text(el) === '关闭')[0];
+  (closeBtn!.props!.onClick as () => void)();
+  assert.equal(all(renderMt(), el => el.props?.className === 'dw-va-voice-box').length, 0);
 
   // 3. MoodTrail places both charts side-by-side in a container-queried grid when room permits.
   assert.match(source, /\.dw-va-container\{container:va-charts\/inline-size\}/);
@@ -1970,7 +2163,7 @@ test('Appearance tab toggles 小屋 and 记忆 header entries and CottageLaunch 
   });
   const tested = plugin.__test('fish') as { Appearance?: (p: Record<string, unknown>) => El; View: (p: Record<string, unknown>) => El };
   const text = (node: unknown): string => Array.isArray(node) ? node.map(text).join('')
-    : node && typeof node === 'object' ? (typeof (node as El).type === 'function'
+    : node && typeof node === 'object' ? ((node as El).type === 'style' ? '' : typeof (node as El).type === 'function'
       ? text(((node as El).type as (p: unknown) => unknown)({ ...(node as El).props, children: (node as El).children }))
       : text((node as El).children)) : node == null || typeof node === 'boolean' ? '' : String(node);
   const buttons = (node: unknown, out: El[] = []): El[] => {
@@ -2071,7 +2264,7 @@ test('Qq card edits replyTimeoutMs with 10/20/30 minute presets and custom input
   });
   const tested = plugin.__test('fish') as { Qq: (p: Record<string, unknown>) => El };
   const text = (node: unknown): string => Array.isArray(node) ? node.map(text).join('')
-    : node && typeof node === 'object' ? (typeof (node as El).type === 'function'
+    : node && typeof node === 'object' ? ((node as El).type === 'style' ? '' : typeof (node as El).type === 'function'
       ? text(((node as El).type as (p: unknown) => unknown)({ ...(node as El).props, children: (node as El).children }))
       : text((node as El).children)) : node == null || typeof node === 'boolean' ? '' : String(node);
   const findAll = (node: unknown, match: (el: El) => boolean, out: El[] = []): El[] => {
@@ -2199,4 +2392,147 @@ test('VA-CfC tab shows local mood curve evolution status, hides manual rating bu
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(posts, [{ url: '/dsh-world/worlds/fish/console/cfc/reset-dream', body: {} }]);
   assert.equal(refreshed, 1);
+});
+
+test('PersonaEditor fills base persona cards directly into the editor and never auto-saves', async () => {
+  type El = { type: unknown; props: Record<string, unknown> | null; children: unknown[] };
+  const source = await readFile('client/index.js', 'utf8');
+  let loaded: { factory: (require: (name: string) => unknown) => { __test(id: string): { PersonaEditor: unknown; applyPersonaCard: (card: { persona: Record<string, string> }) => Record<string, string> } } } | undefined;
+  const slots: unknown[] = [], effects: (() => void)[] = [], requests: { method: string; url: string }[] = [];
+  let at = 0;
+  const initialPersona = { 名字: '小雨', 我是谁: '旧内容', 性格: '', 说话方式: '', 愿景: '', 补充: '' };
+  const card = {
+    id: 'tieba-fish',
+    title: '贴吧鱼',
+    tagline: '原汁原味大肥鱼。',
+    tags: ['原味贴吧', '去鱼八股'],
+    persona: { 名字: '大肥鱼', 我是谁: '我是大肥鱼。', 性格: '嘴硬', 说话方式: '短句', 愿景: '找乐子', 补充: '别说教' },
+  };
+  const react = {
+    createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props, children }),
+    useState: (value: unknown) => {
+      const i = at++;
+      if (!(i in slots)) slots[i] = typeof value === 'function' ? (value as () => unknown)() : value;
+      return [slots[i], (next: unknown) => { slots[i] = typeof next === 'function' ? (next as (prev: unknown) => unknown)(slots[i]) : next; }];
+    },
+    useEffect: (fn: () => void) => { effects.push(fn); },
+    useRef: (current: unknown) => ({ current }),
+  };
+  runInNewContext(source, {
+    fetch: async (url: string, init?: { method?: string }) => {
+      requests.push({ method: init?.method ?? 'GET', url });
+      return { ok: true, status: 200, json: async () => ({ persona: initialPersona, personaCards: [card] }) };
+    },
+    window: { __ModuleLoader__: { load: (entry: typeof loaded) => { loaded = entry; } } },
+  });
+  const tested = loaded!.factory(() => react).__test('fish');
+  assert.deepEqual({ ...tested.applyPersonaCard(card) }, card.persona);
+
+  const expand = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(expand);
+    if (!node || typeof node !== 'object') return node;
+    const el = node as El;
+    if (typeof el.type === 'function') return expand((el.type as (p: unknown) => unknown)({ ...el.props, children: el.children }));
+    return { ...el, children: el.children.map(expand) };
+  };
+  const text = (node: unknown): string => Array.isArray(node) ? node.map(text).join('')
+    : node && typeof node === 'object' ? text((node as El).children) : node == null || typeof node === 'boolean' ? '' : String(node);
+  const findButton = (node: unknown, label: string): El | undefined => {
+    if (Array.isArray(node)) { for (const child of node) { const hit = findButton(child, label); if (hit) return hit; } return undefined; }
+    if (!node || typeof node !== 'object') return undefined;
+    const el = node as El;
+    if (el.type === 'button' && text(el) === label) return el;
+    return findButton(el.children, label);
+  };
+  const render = () => { at = 0; effects.length = 0; return expand(react.createElement(tested.PersonaEditor, {})); };
+
+  render();
+  effects.forEach(fn => fn());
+  await new Promise(resolve => setTimeout(resolve, 10));
+  let view = render();
+  assert.doesNotMatch(text(view), /人设卡/);
+  assert.doesNotMatch(text(view), /保留当前名字/);
+  const rendered = text(view);
+  assert.ok(rendered.indexOf('减少视角割裂。') < rendered.indexOf('贴吧鱼'), 'preset buttons sit right below the hint inside 我是谁');
+  const fillBtn = findButton(view, '贴吧鱼');
+  assert.ok(fillBtn);
+  assert.equal(fillBtn!.props!.title, '原汁原味大肥鱼。');
+  (fillBtn!.props!.onClick as () => void)();
+  view = render();
+  assert.match(text(view), /你是大肥鱼。我是大肥鱼。/);
+  const customBtn = findButton(view, '自定义');
+  assert.ok(customBtn);
+  (customBtn!.props!.onClick as () => void)();
+  view = render();
+  assert.doesNotMatch(text(view), /你是大肥鱼。我是大肥鱼。/);
+  assert.match(text(view), /已清空/);
+  assert.equal(requests.filter(r => r.method === 'POST').length, 0, 'filling or clearing never auto-saves');
+});
+
+test('View disables 删除世界 for a single world and requires inline confirmation before sending DELETE', async () => {
+  type El = { type: unknown; props: Record<string, unknown> | null; children: unknown[] };
+  const source = await readFile('client/index.js', 'utf8');
+  let loaded: { factory: (require: (name: string) => unknown) => { __test(id: string): { View: unknown } } } | undefined;
+  const slots: unknown[] = [], calls: { method: string; url: string; body?: string; header?: string }[] = [];
+  let at = 0;
+  const react = {
+    createElement: (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props, children }),
+    useState: (value: unknown) => {
+      const i = at++;
+      if (!(i in slots)) slots[i] = typeof value === 'function' ? (value as () => unknown)() : value;
+      return [slots[i], (next: unknown) => { slots[i] = typeof next === 'function' ? (next as (prev: unknown) => unknown)(slots[i]) : next; }];
+    },
+    useEffect: () => {},
+    useRef: (current: unknown) => ({ current }),
+  };
+  runInNewContext(source, {
+    fetch: async (url: string, init?: { method?: string; body?: string; headers?: Record<string, string> }) => {
+      calls.push({ method: init?.method ?? 'GET', url, body: init?.body, header: init?.headers?.['x-dsh-world'] });
+      return { ok: true, status: 200, json: async () => ({ ok: true, worldId: 'beta', restartRequired: true, dataPreserved: true }) };
+    },
+    window: { __ModuleLoader__: { load: (entry: typeof loaded) => { loaded = entry; } } },
+  });
+  const View = loaded!.factory(() => react).__test('beta').View;
+  const expand = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(expand);
+    if (!node || typeof node !== 'object') return node;
+    const el = node as El;
+    if (typeof el.type === 'function') return expand((el.type as (p: unknown) => unknown)({ ...el.props, children: el.children }));
+    return { ...el, children: el.children.map(expand) };
+  };
+  const text = (node: unknown): string => Array.isArray(node) ? node.map(text).join('')
+    : node && typeof node === 'object' ? text((node as El).children) : node == null || typeof node === 'boolean' ? '' : String(node);
+  const findButton = (node: unknown, label: string): El | undefined => {
+    if (Array.isArray(node)) { for (const child of node) { const hit = findButton(child, label); if (hit) return hit; } return undefined; }
+    if (!node || typeof node !== 'object') return undefined;
+    const el = node as El;
+    if (el.type === 'button' && text(el) === label) return el;
+    return findButton(el.children, label);
+  };
+  const baseSnap = { worldId: 'beta', name: '二号', timeZone: 'UTC', now: '2026-12-30T00:00:00.000Z', running: false, life: null, health: [], memory: { turns: 0, windowTurns: 70, approxTokens: 0, records: 0, sessions: 0 }, compactions: [], activityDays: [] };
+  const render = (worlds: string[], snap = baseSnap) => { at = 0; return expand(react.createElement(View, { snap, worlds, error: null, tick: 0, refresh: () => {} })); };
+
+  // Single world: disabled button.
+  assert.equal(findButton(render(['beta']), '删除世界')?.props?.disabled, true);
+
+  // Multiple worlds + running: opens warning and keeps confirm disabled.
+  slots.length = 0;
+  let view = render(['alpha', 'beta'], { ...baseSnap, running: true });
+  const delBtn = findButton(view, '删除世界');
+  assert.equal(delBtn?.props?.disabled, false);
+  (delBtn!.props!.onClick as () => void)();
+  view = render(['alpha', 'beta'], { ...baseSnap, running: true });
+  assert.match(text(view), /请先点右上角「停止」/);
+  assert.equal(findButton(view, '确认移除')?.props?.disabled, true);
+
+  // Multiple worlds + stopped: confirms inline and sends protected DELETE.
+  view = render(['alpha', 'beta'], baseSnap);
+  assert.equal(calls.length, 0);
+  const confirmBtn = findButton(view, '确认移除');
+  assert.equal(confirmBtn?.props?.disabled, false);
+  (confirmBtn!.props!.onClick as () => void)();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  view = render(['alpha', 'beta'], baseSnap);
+  assert.deepEqual(calls, [{ method: 'DELETE', url: '/dsh-world/worlds', body: '{"worldId":"beta"}', header: '1' }]);
+  assert.match(text(view), /已从配置移除「beta」.*存档文件已保留/);
 });

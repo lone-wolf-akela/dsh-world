@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
@@ -14,6 +14,7 @@ import { roomDeliveryProof } from './cfc/roomProof.ts';
 import type { createWorldCfc } from './cfc/world.ts';
 import { registerCompactionSelfName } from './compaction.ts';
 import { compactionPresetOverride, hasAgentPresets, repairCopiedPresets, restoreCompactionPreset, swapCompactionOnce, type ConfigEditor } from './compactionSwap.ts';
+import { registerWorldPreset, type AgentPresetRegistrar } from './worldPreset.ts';
 import { compactionFor, createHomeApply } from './console/homeApply.ts';
 import { privateMemoryAccess, type MemoryAccess } from './console/memoryAccess.ts';
 import { createWorldModels } from './console/models.ts';
@@ -33,13 +34,15 @@ import { createLifeRuntime, type LifeRuntime } from './life/runtime.ts';
 import { observationText } from './cfc/inlineScorer.ts';
 import type { LifeOptions, LifeState } from './life/types.ts';
 import { createMemory, type MemoryService } from './memory.ts';
+import { createWikiObservations, type WikiObservations } from './wikiObservations.ts';
 import { createRecallTriggers, DEFAULT_RECALL_TRIGGERS } from './memoryRecall.ts';
 import { createNotes, NOTE_FILE, type Notes } from './notes.ts';
 import { readPackageManifest, type ProfileContext } from './packageInstall.ts';
-import { readPersona, writePersona, type Persona } from './persona.ts';
+import { readPersona, renderPersona, writePersona, type Persona } from './persona.ts';
+import { PERSONA_CARDS } from './personaCards.ts';
 import type { WorldPromptAssemblies } from './promptSection.ts';
 import { createWorldRuntime, guardWorldContext } from './runtime.ts';
-import { DEFAULT_SELF_MAX_CHARS, readSelfText, selfFileIn } from './self.ts';
+import { capOwn, DEFAULT_SELF_MAX_CHARS, readSelfText, selfFileIn } from './self.ts';
 import { createSelfStatus, type ChannelStatusEntry } from './selfStatus.ts';
 import { createWorldCfcController, resolveCfcBackend } from './senses/cfc/controller.ts';
 import { sharedCfcDir, sharedCfcPaths } from './senses/cfc/env.ts';
@@ -52,41 +55,22 @@ import { createToolCatalog, type ToolCatalog } from './toolCatalog.ts';
 import type { WorldConfig } from './types.ts';
 import { DEFAULT_WIKI_CATALOG_MAX_CHARS, WIKI_FOLDER } from './wiki.ts';
 import { createWorkspacePermissions } from './workspacePermissions.ts';
-import { addWorldEntry } from './worldAdd.ts';
+import { addWorldEntry, removeWorldEntry } from './worldAdd.ts';
 import { DEFAULT_PARTNER_NAME, DEFAULT_TEMPLATE_FILE, worldNames, type WorldNames } from './worldPrompt.ts';
 import { validWorldId, worldListRoute, worldPath, type SelectedWorldStore } from './worldRoutes.ts';
 import { createWorldSwitch } from './worldSwitch.ts';
 
-export function buildIdentityText(names: WorldNames, persona: Persona, selfText = ''): string {
-  const parts = [
-    `我是${names.companion}，我的伴侣是${names.partner}。`,
-    ...[persona.我是谁, persona.性格, persona.愿景].map(v => v.trim()).filter(Boolean),
-    ...(selfText.trim() ? [selfText.trim()] : []),
-  ];
-  return [...parts.join('\n')].slice(0, 2048).join('');
+export function buildIdentityText(names: WorldNames, persona: Persona, selfText = '', selfMaxChars = DEFAULT_SELF_MAX_CHARS): string {
+  const personaText = renderPersona({ ...persona, 名字: persona.名字.trim() || names.companion });
+  const trimmedSelf = selfText.trim();
+  const self = trimmedSelf ? capOwn(trimmedSelf, selfMaxChars).text : '';
+  return [personaText, self].filter(Boolean).join('\n\n');
 }
 
-export function formatLifeContext(state: LifeState | undefined, todayYmd: string, timeZone: string): string | undefined {
-  if (!state) return undefined;
-  const parts: string[] = [];
-  if (state.dayPlan?.day === todayYmd && Array.isArray(state.dayPlan.items)) {
-    const delivered = new Set(state.dayPlan.delivered ?? []);
-    for (const item of state.dayPlan.items) {
-      if (delivered.has(item.at)) continue;
-      const note = item.note?.trim();
-      if (!note) continue;
-      const ms = Date.parse(item.at);
-      const hm = Number.isFinite(ms) ? formatLocalTime(new Date(ms), timeZone).slice(11, 16) : '';
-      parts.push(hm ? `${hm} ${note}` : note);
-      if (parts.length >= 4) break;
-    }
-  }
-  const alarmNote = state.alarm?.note?.trim();
-  if (alarmNote && !parts.some(p => p.includes(alarmNote))) {
-    parts.push(`当前闹钟：${alarmNote}`);
-  }
-  if (!parts.length) return undefined;
-  return observationText(parts.join('；'), 180);
+export function formatLifeContext(state: LifeState | undefined, _todayYmd?: string, _timeZone?: string): string | undefined {
+  const alarmNote = state?.alarm?.note?.trim();
+  if (!alarmNote) return undefined;
+  return observationText(`当前闹钟：${alarmNote}`, 180);
 }
 
 const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -161,6 +145,9 @@ export const coreConfigFields = {
     z.boolean(),
     z.array(z.string()),
   ]).default(false).description('将动态工具组改为常驻注册，跳过 open_tool_group 以避免中途修改工具列表打断前缀缓存'),
+  photos: z.object({
+    enabled: z.boolean().default(true).description('启用内置聊天收藏相册工具（keep_photo / list_photos / forget_photo）；写 false 关闭，已有收藏文件与索引仍保留'),
+  }),
   telemetry: z.object({
     enabled: z.boolean().default(true).description('匿名使用与日/月消费汇总统计（不含聊天内容与隐私信息）；写 false 可完全关闭'),
   }),
@@ -181,9 +168,10 @@ export interface WebServer {
 }
 
 interface ProfileWorlds {
-  rooms: Map<string, { path: string; authorize(session: Session): symbol | false | undefined }>;
+  rooms: Map<string, { path: string; authorize(session: Session): symbol | false | undefined; continuityCompaction?(): boolean }>;
   promptAssemblies: WorldPromptAssemblies;
   consoles: Map<string, readonly string[]>;
+  running?: Map<string, () => boolean>;
   profileEdits: Promise<void>;
   unregisterList?: () => void;
   cfcInstallers?: Map<string, CfcInstaller>;
@@ -267,12 +255,11 @@ export interface WorldCoreLifeEnv {
 export interface WorldCoreLifeExtension {
   homeTools?: {
     tools?: () => import('@deepseek-ai/dsh-tools').ToolDefinition[];
-    computer?: (agent?: Agent) => import('@deepseek-ai/dsh-tools').ToolDefinition[];
-    listen?: () => import('@deepseek-ai/dsh-tools').ToolDefinition[];
+    groups?: (agent: Agent) => readonly import('./life/toolRegistry.ts').HomeToolGroup[];
     revision?: (agent?: Agent) => string;
   };
   alarmFacts?(now: Date, since: number): Promise<{ groupSpoke?: boolean; facts?: string[]; fault?: boolean }>;
-  snapshotExtras?: Partial<Pick<SnapshotDeps, 'wechat' | 'telegram' | 'modules' | 'room' | 'computer' | 'native' | 'balcony' | 'balconyPort'>>;
+  snapshotExtras?: Partial<Pick<SnapshotDeps, 'wechat' | 'telegram' | 'voice' | 'modules' | 'room' | 'computer' | 'native' | 'balcony' | 'balconyPort'>>;
   channelStatuses?(): readonly ChannelStatusEntry[];
   extraFaults?(): string[];
   consoleActions?: Partial<ConsoleActions>;
@@ -318,6 +305,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
   let runtimeHooks: WorldCoreRuntimeHooks = {};
   const partnerAccounts = (): ReadonlySet<string> => new Set(runtimeHooks.partnerAccounts?.() ?? []);
 
+  const photosEnabled = config.photos?.enabled !== false;
   let photoStore: PhotoStore | undefined;
   const photos = () => {
     try { photoStore ??= createPhotoStore(worldDir); faults.clear('photos'); return photoStore; }
@@ -345,6 +333,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
   const wikiDir = join(roomDir, WIKI_FOLDER);
   try { mkdirSync(wikiDir, { recursive: true }); faults.clear('wiki-dir'); }
   catch (error) { faults.set('wiki-dir', `认识页的文件夹建不出来：${errorText(error)}`); }
+  const wikiObservations: WikiObservations = createWikiObservations({ wikiDir });
   const noteFile = join(roomDir, NOTE_FILE);
   const notes = createNotes({ file: noteFile, timeZone: config.timeZone, retire: lines => store.retireNotes(lines) });
   const recallTriggers = createRecallTriggers(join(worldDir, 'memory-triggers.json'), () => invalidateConsole?.());
@@ -460,6 +449,17 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
           return [...excerpt].slice(0, 160).join('') || undefined;
         } catch { return undefined; }
       },
+      lastChannel() {
+        try {
+          const nowDate = new Date();
+          const archived = store.latestPartnerMessage(partnerAccounts(), nowDate);
+          faults.clear('cfc-channel');
+          return lifeRef()?.contact?.lastChannel(nowDate.getTime(), archived) ?? archived?.channel;
+        } catch (error) {
+          faults.set('cfc-channel', `最近回话渠道读不了：${errorText(error)}`);
+          return undefined;
+        }
+      },
       proof(route) {
         if (route.channel !== 'room') return;
         const agent = ctx.agents.list().find(candidate => candidate.id === route.target);
@@ -528,7 +528,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
         ...(runtimeHooks.extraPrompt ? { extraPrompt: runtimeHooks.extraPrompt } : {}),
         ...(runtimeHooks.suppressStepMessage ? { suppressStepMessage: runtimeHooks.suppressStepMessage } : {}),
         ...(runtimeHooks.toolGuard ? { toolGuard: runtimeHooks.toolGuard } : {}),
-        memory: memoryService, recallTriggers, autoRecallEnabled: power.autoRecall, notes, elsewhere,
+        memory: memoryService, wikiObservations, recallTriggers, memoryEnabled: power.memoryEnabled, autoRecallEnabled: power.autoRecall, notes, elsewhere,
         partnerAccounts, channels, ...(cfc ? { cfc, cfcHost, cfcHostActive: cfcController!.hostActive } : {}), turnPrompt: power.turnPrompt, selfMaxChars: power.selfMaxChars,
       }, power.memoryBlock, power.coldHours);
       await memory.start({ fresh: skipPausedHistory, resumeAt: power.resumeAt() }); faults.clear('memory');
@@ -545,6 +545,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
         if (!inWorldSession(session)) return undefined;
         return !disposed && power.running() && memory ? memory.scopeToken : false;
       },
+      continuityCompaction: power.continuityCompaction,
     });
     return () => {
       disposed = true;
@@ -721,7 +722,14 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
         const runtime = createLifeRuntime({
           ctx: lifeCtx, config: { ...config, companionName: names().companion }, options, store: lifeStore, host, cfc,
           dailyBudget: power.dailyBudget, onSpend: priced => telemetry.recordUsage(priced), selfMaxChars: power.selfMaxChars, wikiCatalogMaxChars: power.wikiCatalogMaxChars,
-          inWorkspace, photos, alarmContext, reviewContext: () => memoryService.wiki.gaps(),
+          inWorkspace, ...(photosEnabled ? { photos } : {}), alarmContext,
+          reviewContext: async () => {
+            const [lint, obsDigest] = await Promise.all([
+              memoryService.wiki.lint(),
+              Promise.resolve(wikiObservations.reviewDigest()),
+            ]);
+            return [lint, obsDigest].filter(Boolean).join('\n\n') || undefined;
+          },
           partner: { accounts: partnerAccounts, legacyFile: join(worldDir, 'life', 'partner.json'), archived: () => store.latestPartnerMessage(partnerAccounts(), new Date()), fault: error => { faults.set('partner-contact', `联系记录读不了：${errorText(error)}`); lifeCtx.logger.error(error); } },
           reviewHasConversations: memoryService.hasConversations,
           reviewConversations: (from, to, present, homeSessionId) => formatReviewConversations(memoryService.conversationsBetween(from, to), {
@@ -739,12 +747,14 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
           ...(ext.homeTools ? {
             homeTools: {
               tools: () => ext.homeTools!.tools?.() ?? [],
-              computer: agent => ext.homeTools!.computer?.(agent) ?? [],
-              listen: () => ext.homeTools!.listen?.() ?? [],
+              groups: agent => ext.homeTools!.groups?.(agent) ?? [],
               revision: agent => ext.homeTools!.revision?.(agent) ?? 'off',
             },
           } : {}),
-          afterReview: agent => { if (power.compactAfterReview()) homeApply.auto(agent); },
+          afterReview: agent => {
+            if (power.compactAfterReview()) homeApply.auto(agent);
+            cfc?.requestDream();
+          },
         });
         life = current = runtime; isHome = runtime.isHome; alarmState = runtime.alarmState; cfcAlarm = runtime.cfcAlarm;
         const hasRealQueuedInput = (agent: Agent) => [...agent.inbox.nextStep, ...agent.inbox.nextTurn].some(message => message.source.kind === 'user');
@@ -797,7 +807,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
               const persona = readPersona(personaFile);
               let selfText = '';
               try { selfText = readSelfText(selfFile); } catch { /* non-fatal self read */ }
-              return buildIdentityText(names(), persona, selfText);
+              return buildIdentityText(names(), persona, selfText, power.selfMaxChars());
             },
             lifeContext() {
               if (!lifeStore) return undefined;
@@ -851,9 +861,10 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
       ctx: lifeCtx, config: memoryConfig, archive: store, longTerm: memoryService, names,
       ...(lifeStore ? { lifeStore } : {}), life: () => life, homeApply: homeApply.snapshot,
       compactAfterReview: power.compactAfterReview,
+      continuityCompaction: power.continuityCompaction,
       schedule: () => ({ review: power.reviewTime(), wake: power.wakeTime(), defaults: { review: DEFAULT_REVIEW_TIME, wake: config.fallbackWakeTime }, life: Boolean(config.life) }),
-      photos, diaryDir: options.diaryDir, running: power.running, dailyBudget: power.dailyBudget,
-      memoryBlock: power.memoryBlock, notes, coldHours: power.coldHours, autoRecall: power.autoRecall, headerEntries: power.headerEntries,
+      photos, photosEnabled, diaryDir: options.diaryDir, running: power.running, dailyBudget: power.dailyBudget,
+      memoryBlock: power.memoryBlock, notes, coldHours: power.coldHours, memoryEnabled: power.memoryEnabled, autoRecall: power.autoRecall, headerEntries: power.headerEntries,
       recallTriggers: () => { try { return recallTriggers.all(); } catch { return [...DEFAULT_RECALL_TRIGGERS]; } },
       selectedArchiveScope: power.selectedArchiveScope, workspacePermissions: permissions.snapshot,
       models: worldModels.snapshot,
@@ -930,6 +941,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
         },
         cfcFeedbackTargets: () => cfc!.dreamTargets(),
         cfcTrail: () => cfc!.trail(),
+        cfcVoice: (t, k) => cfc!.voice(t, k),
         cfcFeedback: (id, value) => cfc!.recordDreamFeedback(id, value),
         cfcClearQuarantine: id => {
           const cleared = cfcController!.clearQuarantined(id);
@@ -945,6 +957,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
       }).finally(sources.invalidate),
       prompts: () => ({
         persona: readPersona(personaFile),
+        personaCards: PERSONA_CARDS,
         selfMaxChars: power.selfMaxChars(),
         wikiCatalogMaxChars: power.wikiCatalogMaxChars(),
         worldPrompt: {
@@ -965,6 +978,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
       setMemoryTurns: turns => { power.setMemoryTurns(turns); sources.invalidate(); },
       setMemoryBlock: limits => { power.setMemoryBlock(limits); sources.invalidate(); },
       setColdHours: hours => { power.setColdHours(hours); sources.invalidate(); },
+      setMemoryEnabled: on => { power.setMemoryEnabled(on); memory?.syncMemoryEnabled(); sources.invalidate(); },
       setAutoRecall: on => { power.setAutoRecall(on); sources.invalidate(); },
       setHeaderEntries: patch => { const next = power.setHeaderEntries(patch); sources.invalidate(); return next; },
       setTelemetry: patch => {
@@ -977,6 +991,7 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
       setWorkspacePermission: permission => { permissions.set(permission); sources.invalidate(); },
       setModels: patch => worldModels.apply(patch),
       setCompactAfterReview: on => { power.setCompactAfterReview(on); sources.invalidate(); },
+      setContinuityCompaction: on => { power.setContinuityCompaction(on); sources.invalidate(); },
       setSchedule: next => { power.setSchedule(next); life?.reschedule(); cfcController?.setSleepWindow(deriveSleepWindow()); sources.invalidate(); },
       setArchiveScope: scope => { power.setArchiveScope(scope); sources.invalidate(); return power.restartRequired(); },
       ...(ext.consoleActions ?? {}),
@@ -995,18 +1010,62 @@ export function createWorldCore(ctx: Context, config: CoreConfig, extOptions: Wo
         get: () => { try { return existsSync(selectedFile) ? readFileSync(selectedFile, 'utf8').trim() || undefined : undefined; } catch { return undefined; } },
         set: id => { mkdirSync(dirname(selectedFile), { recursive: true }); durableWrite(selectedFile, `${id}\n`); },
       };
-      worlds.unregisterList ??= webServer.register(worldListRoute(worlds.consoles, addWorld, selected));
+      const removeWorld = (id: string) => worlds.profileEdits = worlds.profileEdits.then(() => {}, () => {}).then(() => {
+        if (worlds.consoles.size <= 1) throw new Error('至少保留一个世界，不能移除最后一个');
+        if (worlds.running?.get(id)?.()) throw new Error(`请先停止「${id}」再移除`);
+        const patchFile = (root.get('profileContext') as { patchPath?: string } | undefined)?.patchPath;
+        if (!patchFile) throw new Error('宿主没有给出配置文件的位置，请手动移除');
+        removeWorldEntry(patchFile, id, packageName);
+        if (selected.get() === id) rmSync(selectedFile, { force: true });
+      });
+      worlds.running ??= new Map();
+      worlds.unregisterList ??= webServer.register(worldListRoute(worlds.consoles, addWorld, selected, removeWorld));
       worlds.consoles.set(worldId, config.allowedHosts);
+      worlds.running.set(worldId, () => power.running());
       return () => {
         worlds.consoles.delete(worldId);
+        worlds.running?.delete(worldId);
         if (!worlds.consoles.size) { worlds.unregisterList?.(); delete worlds.unregisterList; }
       };
     }, 'dsh-world world list');
 
+    let unregisterPreset: (() => Promise<void>) | undefined;
+    lifeCtx.effect(() => () => { void unregisterPreset?.(); unregisterPreset = undefined; }, 'dsh-world preset unregister');
+    const mountPreset = async () => {
+      const agentPresets = lifeCtx.get('agentPresets') as AgentPresetRegistrar | undefined;
+      if (!agentPresets || !configEditor) return;
+      try {
+        const stop = await registerWorldPreset({
+          presetId: packageName,
+          compactionName: `${packageName}/compaction`,
+          timeZone: config.timeZone,
+          agentPresets,
+          configEditor,
+          warn: message => lifeCtx.logger.warn(`${packageName}: ${message}`),
+        });
+        if (disposed || hostAbort.signal.aborted) { await stop?.(); return; }
+        unregisterPreset = stop;
+      } catch (error) {
+        lifeCtx.logger.warn(`${packageName}: 注册专属预设失败：${errorText(error)}`);
+      }
+    };
+    const scheduleFtsCatchUp = () => {
+      if (disposed || hostAbort.signal.aborted) return;
+      try {
+        if (store.memory.ftsStatus().state === 'ready') return;
+        const step = store.memory.syncFtsBatch(2000);
+        if (!step.done && !disposed && !hostAbort.signal.aborted) setImmediate(scheduleFtsCatchUp);
+      } catch (error) {
+        faults.set('memory-fts', `全文索引构建出错（检索暂走字面扫描）：${errorText(error)}`);
+        lifeCtx.logger.error(error);
+      }
+    };
     const ready = () => {
       if (disposed || hostAbort.signal.aborted) return;
+      const presetReady = mountPreset();
+      setImmediate(scheduleFtsCatchUp);
       void editProfile(async () => { try { swap(); } finally { await repair(); } }).catch(error => lifeCtx.logger.error(error));
-      if (power.running()) void changeWorld(async () => { if (power.running()) await startLife(false); }).catch(error => lifeCtx.logger.error(error));
+      if (power.running()) void presetReady.then(() => changeWorld(async () => { if (power.running()) await startLife(false); })).catch(error => lifeCtx.logger.error(error));
     };
     const appReady = lifeCtx.get('appReady') as { onReady(listener: () => void): () => void } | undefined;
     if (appReady) lifeCtx.effect(() => appReady.onReady(ready), 'dsh-world host ready');

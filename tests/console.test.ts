@@ -4,10 +4,12 @@ import { Readable } from 'node:stream';
 import { consoleSources, estimateTokens } from 'dsh-world-core/internal/console/snapshot';
 import { consoleRoute, handleConsole, type ConsoleActions, type ConsoleSources } from 'dsh-world-core/internal/console/routes';
 import { PERSONA_LAYERS, type Persona } from 'dsh-world-core/internal/persona';
+import { PERSONA_CARDS } from 'dsh-world-core/internal/personaCards';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWorldSwitch, DEFAULT_COLD_HOURS, DEFAULT_INBOX_IGNORE, DEFAULT_MEMORY_TURNS } from 'dsh-world-core/internal/worldSwitch';
+import { isWeather, WEATHERS } from '../src/cottage/life.ts';
 
 const sources: ConsoleSources = {
   snapshot: async () => ({ worldId: 'jingjing' }),
@@ -22,7 +24,7 @@ function fakeActions() {
     start: async () => { calls.push('start'); }, stop: async () => { calls.push('stop'); },
     applyHome: action => { calls.push(action); return undefined; },
     restoreCompactionPreset: async () => { calls.push('restore-compaction-preset'); },
-    prompts: () => ({ persona, selfMaxChars: 5000, wikiCatalogMaxChars: 3000, worldPrompt: { text: 'T', custom: false, managed: true, legacyFiles: [] } }),
+    prompts: () => ({ persona, personaCards: PERSONA_CARDS, selfMaxChars: 5000, wikiCatalogMaxChars: 3000, worldPrompt: { text: 'T', custom: false, managed: true, legacyFiles: [] } }),
     setSelfMaxChars: maxChars => maxChars,
     setWikiCatalogMaxChars: maxChars => maxChars,
     savePersona: layers => { calls.push(`persona:${JSON.stringify(layers)}`); },
@@ -31,12 +33,18 @@ function fakeActions() {
     setMemoryTurns: turns => { calls.push(`memory:${turns}`); },
     setMemoryBlock: limits => { calls.push(`memory-block:${JSON.stringify(limits)}`); },
     setColdHours: hours => { calls.push(`cold:${hours}`); },
+    setMemoryEnabled: on => { calls.push(`memory-enabled:${on}`); },
     setArchiveScope: scope => { calls.push(`scope:${scope}`); return scope === 'workspace'; },
     setWorkspacePermission: permission => { calls.push(`permission:${permission}`); },
     setCompactAfterReview: on => { calls.push(`compact-after-review:${on}`); },
+    setContinuityCompaction: on => { calls.push(`continuity-compaction:${on}`); },
     setSchedule: next => { calls.push(`schedule:${JSON.stringify(next)}`); },
     setModules: async modules => { calls.push(`modules:${JSON.stringify(modules)}`); return undefined; },
-    setCottageWeather: weather => { calls.push(`weather:${weather}`); return undefined; },
+    setCottageWeather: weather => {
+      if (!isWeather(weather)) return `weather 只能是 ${Object.keys(WEATHERS).join('、')}`;
+      calls.push(`weather:${weather}`);
+      return undefined;
+    },
     showComputer: async () => { calls.push('show-computer'); return undefined; },
     installRoom: async () => { calls.push('install-room'); return undefined; },
     uninstallRoom: async () => { calls.push('uninstall-room'); return undefined; },
@@ -138,6 +146,7 @@ test('console reads are JSON views', async () => {
   assert.deepEqual(await get('/dsh-world/worlds/fish/console/diary?date=2026-10-23'), { status: 200, body: { date: '2026-10-23', text: '他去上班了。' } });
   assert.equal((await get('/dsh-world/worlds/fish/console/diary?date=../x')).status, 404);
   assert.equal(((await get('/dsh-world/worlds/fish/console/prompts')).body as { worldPrompt: { text: string } }).worldPrompt.text, 'T');
+  assert.ok(((await get('/dsh-world/worlds/fish/console/prompts')).body as { personaCards: { id: string }[] }).personaCards.some(c => c.id === 'tieba-fish'));
   for (const url of ['/dsh-world/worlds/fish/console/nope', '/dsh-world/worlds/fishX/console/snapshot', '/other']) assert.equal((await get(url)).status, 404, url);
 });
 
@@ -187,6 +196,42 @@ test('the compact-after-review switch is a boolean write that survives a restart
   power.setCompactAfterReview(true);
   assert.equal(createWorldSwitch(dir).compactAfterReview(), true);
   assert.ok(!('compactAfterReview' in JSON.parse(readFileSync(join(dir, 'world.json'), 'utf8'))), 'on is the absence of the key');
+});
+
+test('the memoryEnabled master switch validates booleans, persists false in world.json, and defaults on', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dw-memory-enabled-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { actions, calls } = fakeActions();
+  const post = (enabled: unknown) => handleConsole('/dsh-world/worlds/fish', sources, actions, { method: 'POST', url: '/dsh-world/worlds/fish/console/memory', write: true, body: { enabled } });
+  assert.equal((await post(false)).status, 200);
+  assert.equal((await post(true)).status, 200);
+  for (const bad of ['false', 0, null]) assert.equal((await post(bad)).status, 400, String(bad));
+  assert.deepEqual(calls, ['memory-enabled:false', 'memory-enabled:true']);
+  const power = createWorldSwitch(dir);
+  assert.equal(power.memoryEnabled(), true, 'enabled by default');
+  power.setMemoryEnabled(false);
+  assert.equal(createWorldSwitch(dir).memoryEnabled(), false);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'world.json'), 'utf8')).memoryEnabled, false);
+  power.setMemoryEnabled(true);
+  assert.equal(createWorldSwitch(dir).memoryEnabled(), true);
+  assert.ok(!('memoryEnabled' in JSON.parse(readFileSync(join(dir, 'world.json'), 'utf8'))), 'on is the absence of the key');
+});
+
+test('the continuityCompaction switch validates booleans, defaults off, and persists true in world.json (#250)', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dw-continuity-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { actions, calls } = fakeActions();
+  const post = (on: unknown) => handleConsole('/dsh-world/worlds/fish', sources, actions, { method: 'POST', url: '/dsh-world/worlds/fish/console/continuity-compaction', write: true, body: { on } });
+  assert.equal((await post(true)).status, 200);
+  assert.equal((await post(false)).status, 200);
+  for (const bad of ['true', 1, null, undefined]) assert.equal((await post(bad)).status, 400, String(bad));
+  assert.deepEqual(calls, ['continuity-compaction:true', 'continuity-compaction:false']);
+  const power = createWorldSwitch(dir);
+  assert.equal(power.continuityCompaction(), false, 'off by default');
+  power.setContinuityCompaction(true);
+  assert.equal(createWorldSwitch(dir).continuityCompaction(), true);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'world.json'), 'utf8')).continuityCompaction, true);
+  power.setContinuityCompaction(false);
+  assert.equal(createWorldSwitch(dir).continuityCompaction(), false);
+  assert.ok(!('continuityCompaction' in JSON.parse(readFileSync(join(dir, 'world.json'), 'utf8'))), 'off is the absence of the key');
 });
 
 test('after the upgrade her browser and her use of the computer stay as they really were: a config line taken out still means no', async t => {
@@ -492,15 +537,15 @@ test('snapshot workspace permissions follow the host catalog and refresh after i
   assert.equal((await src.snapshot() as { workspace: { defaultPermission: string } }).workspace.defaultPermission, 'workspace-write');
 });
 
-test('the memory window is kept in world.json, defaults to 50 notes and 100 messages and preserves legacy totals', t => {
+test('the memory window is kept in world.json, defaults to 30 notes and 40 messages and preserves legacy totals', t => {
   const dir = mkdtempSync(join(tmpdir(), 'dw-switch-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const power = createWorldSwitch(dir);
   assert.equal(power.memoryTurns(), DEFAULT_MEMORY_TURNS);
-  assert.deepEqual(power.memoryBlock(), { notes: 50, turns: 100 });
+  assert.deepEqual(power.memoryBlock(), { notes: 30, turns: 40 });
   power.setMemoryTurns(60);
   assert.equal(createWorldSwitch(dir).memoryTurns(), 60);
   power.setMemoryTurns(undefined);
-  assert.equal(createWorldSwitch(dir).memoryTurns(), 150);
+  assert.equal(createWorldSwitch(dir).memoryTurns(), 70);
   assert.equal('memoryTurns' in JSON.parse(readFileSync(join(dir, 'world.json'), 'utf8')), false, 'the default is not written out');
   // A count someone chose stays theirs when the default moves (it was 200 before 0.8.6).
   writeFileSync(join(dir, 'world.json'), JSON.stringify({ running: false, memoryTurns: 200 }));
@@ -522,7 +567,7 @@ test('saving memory block limits persists the pair and rejects partial or out-of
   assert.deepEqual(reopened.memoryBlock(), { notes: 0, turns: 36 });
   assert.equal(reopened.coldHours(), 12);
   assert.equal((await save(null)).status, 200);
-  assert.deepEqual(createWorldSwitch(dir).memoryBlock(), { notes: 50, turns: 100 });
+  assert.deepEqual(createWorldSwitch(dir).memoryBlock(), { notes: 30, turns: 40 });
   assert.equal(createWorldSwitch(dir).coldHours(), 12);
 });
 
@@ -624,7 +669,11 @@ test('memory lookups reach the console through the same service as the tools: pa
   assert.equal(((await find('limit=0')).body as { code: string }).code, 'invalidQuery');
   assert.equal((await find('turnId=home:1&order=oldest')).status, 200);
   const words = (await find('query=' + encodeURIComponent('第2句 潮汐') + '&kinds=conversation')).body as { items: { excerpt: string; missing?: string[] }[] };
-  assert.deepEqual(words.items.map(item => [item.excerpt, item.missing]), [['第2句 潮汐', undefined], ['第3句 潮汐', ['第2句']], ['第1句 潮汐', ['第2句']]], 'the console lists words the way her tool does');
+  assert.deepEqual(words.items.map(item => [item.excerpt, item.missing]), [
+    ['第2句 潮汐', undefined],
+    ['第3句 潮汐', undefined],
+    ['第1句 潮汐', undefined],
+  ], 'turn-aware matching credits words spanning the same turn while keeping exact single-line matches first');
   const read = await handleConsole('/dsh-world/worlds/fish', src, fakeActions().actions, { method: 'GET', url: `/dsh-world/worlds/fish/console/memory/read?ref=${encodeURIComponent(page.items[0]!.ref)}&limit=3`, write: false });
   assert.equal(read.status, 200); assert.equal((read.body as { content: string }).content.length > 0, true);
   assert.equal((await handleConsole('/dsh-world/worlds/fish', src, fakeActions().actions, { method: 'GET', url: '/dsh-world/worlds/fish/console/memory/read?ref=junk', write: false })).status, 400);
@@ -924,6 +973,70 @@ test('cfc trail is a read-only GET that lists the mood path', async () => {
   assert.equal((await get('/dsh-world/worlds/fish/console/cfc/trail')).status, 404);
 });
 
+test('status is a minimal read-only GET outside console internals', async () => {
+  const projected = consoleSources({
+    ctx: { agents: { get: () => ({ status: 'idle' }) } } as never,
+    config: { worldId: 'fish', agentPreset: 'default', timeZone: 'Asia/Shanghai' },
+    archive: {} as never,
+    names: () => ({ companion: '鲸鲸', partner: '伙伴' }),
+    life: () => ({ snapshot: () => ({ homeSessionId: 'h1', status: 'idle', faults: [] }) } as never),
+    diaryDir: '',
+    running: () => true,
+    dailyBudget: () => 50,
+    memoryBlock: () => 12,
+    faults: () => ['secret fault'],
+    room: () => ({ life: { at: '书房', weather: { kind: 'sunny' } } }),
+    cfc: () => ({ running: true, state: { moodLabel: '平静', valence: 0.12, arousal: -0.05, reflectionUrge: 0.9 } }),
+  });
+  const src: ConsoleSources = { ...sources, status: projected.status };
+  const reply = await handleConsole('/dsh-world/worlds/fish', src, fakeActions().actions, { url: '/dsh-world/worlds/fish/status', method: 'GET', write: false });
+  assert.equal(reply.status, 200);
+  const body = reply.body as Record<string, unknown>;
+  assert.deepEqual(Object.keys(body).sort(), ['lifeStatus', 'mood', 'now', 'room', 'running', 'schemaVersion', 'timeZone', 'worldId']);
+  assert.equal(body.schemaVersion, 1);
+  assert.equal(body.worldId, 'fish');
+  assert.equal(body.lifeStatus, 'idle');
+  assert.deepEqual(body.room, { place: '书房', weather: 'sunny' });
+  assert.deepEqual(body.mood, { label: '平静', valence: 0.12, arousal: -0.05 });
+
+  const stopped = consoleSources({
+    ctx: { agents: { get: () => undefined } } as never,
+    config: { worldId: 'fish', agentPreset: 'default', timeZone: 'Asia/Shanghai' },
+    archive: {} as never,
+    names: () => ({ companion: '鲸鲸', partner: '伙伴' }),
+    life: () => undefined,
+    diaryDir: '',
+    running: () => false,
+    dailyBudget: () => undefined,
+    memoryBlock: () => 12,
+    faults: () => [],
+    room: () => null,
+    cfc: () => ({ running: false, state: { moodLabel: '旧值', valence: 0.9, arousal: 0.9 } }),
+  }).status!();
+  assert.equal(stopped.running, false);
+  assert.equal(stopped.lifeStatus, null);
+  assert.equal(stopped.room, null);
+  assert.equal(stopped.mood, null);
+
+  const missing = await handleConsole('/dsh-world/worlds/fish', sources, fakeActions().actions, { url: '/dsh-world/worlds/fish/status', method: 'GET', write: false });
+  assert.equal(missing.status, 404);
+});
+
+test('cfc voice is a read-only GET that validates parameters and returns innerVoice', async () => {
+  const t = '2026-12-21T10:01:00+09:00';
+  const actions: ConsoleActions = {
+    ...fakeActions().actions,
+    cfcVoice: (ts, kind) => (ts === t && kind === 'chat' ? '有点开心，也有点舍不得。' : undefined),
+  };
+  const found = await get(`/dsh-world/worlds/fish/console/cfc/voice?t=${encodeURIComponent(t)}&k=chat`, actions);
+  assert.deepEqual(found, { status: 200, body: { t, k: 'chat', innerVoice: '有点开心，也有点舍不得。' } });
+  const missing = await get(`/dsh-world/worlds/fish/console/cfc/voice?t=${encodeURIComponent(t)}&k=alarm`, actions);
+  assert.deepEqual(missing, { status: 200, body: { t, k: 'alarm', innerVoice: null } });
+  assert.equal((await get('/dsh-world/worlds/fish/console/cfc/voice?t=bad&k=chat', actions)).status, 400);
+  assert.equal((await get(`/dsh-world/worlds/fish/console/cfc/voice?t=${encodeURIComponent(t)}&k=drift`, actions)).status, 400);
+  assert.equal((await get(`/dsh-world/worlds/fish/console/cfc/voice?t=${encodeURIComponent(t)}&k=chat`)).status, 404);
+});
+
 test('appearance header entry switches default on, validate writes, and survive a restart (#191)', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-world-appearance-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -975,4 +1088,32 @@ test('CfC reset-dream route enforces owner/write guard, dream active check, and 
   assert.equal((await post(true)).status, 409);
   dreamOn = false;
   assert.equal((await post(true)).status, 404);
+});
+
+test('consoleRoute guards cfc/reset-dream and cfc/quarantine/clear with memoryAccess via CONSOLE_ACCESS_RULES', async () => {
+  const prefix = '/dsh-world/worlds/fish';
+  const { consoleRoute, consoleRouteAccess } = await import('dsh-world-core/internal/console/routes');
+  assert.equal(consoleRouteAccess('POST', '/console/cfc/reset-dream'), 'private-memory');
+  assert.equal(consoleRouteAccess('POST', '/console/cfc/quarantine/clear'), 'private-memory');
+  assert.equal(consoleRouteAccess('GET', '/status'), 'local');
+  const route = consoleRoute(prefix, sources, {
+    ...fakeActions().actions,
+    cfcActive: () => ({ proactive: true, dream: true }),
+    cfcResetDream: () => true,
+    cfcClearQuarantine: () => 2,
+  }, [], undefined, () => ({ status: 403, body: { error: 'owner only' } }));
+  for (const path of ['/console/cfc/reset-dream', '/console/cfc/quarantine/clear', '/console/cfc/rollback', '/console/cfc/feedback']) {
+    let status = 0;
+    const res = {
+      writeHead(code: number) { status = code; return this; },
+      end() {},
+    };
+    await route.handler({
+      method: 'POST',
+      url: `${prefix}${path}`,
+      headers: { host: 'localhost', 'x-dsh-world': '1', 'content-type': 'application/json' },
+      [Symbol.asyncIterator]: async function* () { yield Buffer.from('{}'); },
+    } as never, res as never);
+    assert.equal(status, 403, `expected memoryAccess 403 for ${path}`);
+  }
 });

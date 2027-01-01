@@ -107,7 +107,7 @@ export function createQqTools(deps: QqToolsDeps) {
         targetId: { type: 'string', required: true, description: 'Target QQ group ID or user QQ number' },
         kind: { type: 'string', description: "Chat type: 'group' (default) or 'private'" },
         limit: { type: 'integer' },
-        beforeSeq: { type: 'string' },
+        beforeSeq: { type: 'string', description: 'Omit for the first page. For older messages, copy nextBeforeSeq from the previous result exactly. Never pass a blank string or "0".' },
       },
       output: qqTextOutput,
       execute: async ({ targetId, kind = 'group', limit = 10, beforeSeq }) => {
@@ -115,7 +115,10 @@ export function createQqTools(deps: QqToolsDeps) {
         if (kind !== 'group' && kind !== 'private') throw new Error("kind 只能是 'group' 或 'private'；默认 group 请省略 kind");
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20) throw new Error('limit 必须是 1 到 20 的整数；默认数量请省略 limit');
         if (typeof targetId !== 'string' || !targetId) throw new Error('必须提供 targetId');
-        if (beforeSeq !== undefined && (typeof beforeSeq !== 'string' || !beforeSeq.trim())) throw new Error('无效的 QQ 历史游标；查第一页请省略 beforeSeq，翻页请使用上次返回的游标');
+        const cursor = typeof beforeSeq === 'string' ? beforeSeq.trim() : undefined;
+        if (beforeSeq !== undefined && (typeof beforeSeq !== 'string' || !cursor || /^0+$/.test(cursor))) {
+          throw new Error('无效的 QQ 历史游标；查第一页请省略 beforeSeq，不要填空白或 0；翻页请原样使用上次返回的 nextBeforeSeq');
+        }
         assertAllowed(kind, targetId);
         const cfg = deps.chats();
         const alias = cfg.aliases[targetId];
@@ -123,15 +126,15 @@ export function createQqTools(deps: QqToolsDeps) {
         let nextBeforeSeq: string | undefined;
         let messages: Array<{ id: string; speakerId: string; speakerName?: string; occurredAt: string; text: string }> = [];
 
-        const cacheCursor = beforeSeq?.startsWith('cache:');
+        const cacheCursor = cursor?.startsWith('cache:');
         if (kind === 'group' && deps.getGroupHistory && !cacheCursor) {
-          if (beforeSeq !== undefined && !/^\d+$/.test(beforeSeq)) throw new Error('无效的 QQ 历史游标；查第一页请省略 beforeSeq，翻页请使用上次返回的游标');
+          if (cursor !== undefined && !/^\d+$/.test(cursor)) throw new Error('无效的 QQ 历史游标；查第一页请省略 beforeSeq，翻页请原样使用上次返回的 nextBeforeSeq');
           try {
             // Leave room for adapters that include the cursor message in the response.
-            const count = beforeSeq === undefined ? limit : Math.min(limit + 1, 20);
-            const rows = await deps.getGroupHistory(targetId, count, beforeSeq);
+            const count = cursor === undefined ? limit : Math.min(limit + 1, 20);
+            const rows = await deps.getGroupHistory(targetId, count, cursor);
             const ordered = rows.every(row => row.seq !== undefined) ? [...rows].sort((a, b) => a.seq! - b.seq!) : rows;
-            const page = (beforeSeq === undefined ? ordered : ordered.filter(row => row.seq !== undefined && row.seq < Number(beforeSeq))).slice(-limit);
+            const page = (cursor === undefined ? ordered : ordered.filter(row => row.seq !== undefined && row.seq < Number(cursor))).slice(-limit);
             const earliest = Math.min(...page.flatMap(row => row.seq === undefined ? [] : [row.seq]));
             if (rows.length >= count && Number.isFinite(earliest) && earliest > 0) nextBeforeSeq = String(earliest);
             source = 'onebot';

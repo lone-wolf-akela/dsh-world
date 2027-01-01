@@ -18,7 +18,8 @@ import { DEFAULT_SELF_MAX_CHARS, renderSelf, selfFileIn } from 'dsh-world-core/i
 import { readTemplate, renderTemplate, renderWorldPrompt, worldNames } from 'dsh-world-core/internal/worldPrompt';
 import { reviewText } from 'dsh-world-core/internal/life/alarm';
 import ToolFreeCompaction from '../src/compaction.ts';
-import { readPersona, renderPersona, writePersona } from 'dsh-world-core/internal/persona';
+import { PERSONA_LAYERS, readPersona, renderPersona, writePersona } from 'dsh-world-core/internal/persona';
+import { PERSONA_CARDS } from 'dsh-world-core/internal/personaCards';
 import { record } from './fixtures.ts';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope';
@@ -88,8 +89,8 @@ test('the template engine keeps or drops flag sections, nests different flags, a
 });
 test('the shipped template: memory, 我, room, world line and ask-first rules, with her names', () => {
   const home = renderWorldPrompt({ names, life, wikiDir: 'R/认识', noteFile: 'R/note.md' }, shipped, { file: 'S.md' }, true);
-  assert.match(home, /用 `memory_find` 找线索，`memory_read` 看原话。/);
-  assert.match(home, /- \*\*聊天记录\*\*：彼此说过的原话，由世界自动保存。/);
+  assert.match(home, /有相关的认识页就用 `wiki_open` 看看，要核对细节或原话就用 `memory_find` 和 `memory_read`。/);
+  assert.match(home, /- \*\*聊天记录\*\*：彼此说过的原话，由世界自动保存，拿不准事实时回去翻它。/);
   assert.doesNotMatch(home, /UTC|jsonl/);
   assert.ok(!/\{\{/.test(home), home);
   const order = ['# 小鱼的世界', '## 小鱼的记忆', '## 关于现在的小鱼', '## 数字书房（房间）', '## 世界线与独处节奏', '## 相册', '## 大事先问'].map(heading => home.indexOf(heading));
@@ -100,7 +101,7 @@ test('the shipped template: memory, 我, room, world line and ask-first rules, w
   assert.match(home, /【我的时间】/);
   assert.match(home, /不必干等伙伴来找[^\n]*plan_next/);
   assert.match(home, /check_alarm[^\n]*嘴上说的时间不会改变闹钟[^\n]*cancel_alarm[^\n]*07:30/);
-  assert.match(home, /plan_day[^\n]*同一分钟/);
+  assert.doesNotMatch(home, /plan_day/);
   assert.match(home, /主动联系伙伴的分寸[^\n]*QQ 私聊主动发一条消息/);
   assert.doesNotMatch(home, /reach_out/);
   assert.match(home, /问完不用干等，可以先忙别的，伙伴回话时会直接接进来。/);
@@ -114,7 +115,7 @@ test('the shipped template: memory, 我, room, world line and ask-first rules, w
 
   // Without the life line her room's three places stay: only the diary is hers alone.
   const off = renderWorldPrompt({ names, wikiDir: 'R/认识', noteFile: 'R/note.md' }, shipped, { file: 'S.md' }, false);
-  assert.match(off, /# 小鱼的世界\n\n## 小鱼的记忆\n\n平时眼前只有近期的对话与笔记，更早的经历也都妥善留在小鱼的世界里。/);
+  assert.match(off, /# 小鱼的世界\n\n## 小鱼的记忆\n\n平时眼前只有认识页目录（有标注时还会带上近况和手头的事）、近期提醒和刚聊过的几十条对话，更早的经历也都妥善留在小鱼的世界里。/);
   assert.match(off, /- \*\*聊天记录\*\*[\s\S]*- \*\*笔记\*\*[\s\S]*- \*\*认识\*\*/);
   assert.doesNotMatch(off, /\*\*日记\*\*|→ 日记|回顾时再整理归档/, 'no diary without the life line, and no coming-home cue either');
   assert.match(off, /## 关于现在的小鱼\n/, 'her room is the world, so self section is written with or without the life line');
@@ -257,7 +258,7 @@ for (const failing of [false, true]) test(`a cold session ${failing ? 'whose com
   const { agent } = await ctx.agents.create({ sessionId: SessionId('group'), meta: { agentPreset: 'companion' }, agentOptions: { provider: 'test', model: 'test' } });
   const compactions = () => agent.session.snapshotEvents().filter(event => event.type === 'compaction/end' && event.data.error === undefined).length;
   const ownWords = (request: GenerateOptions) => request.messages.filter(m => m.source?.kind === 'user').map(m => textOf([m]));
-  for (const words of ['OLD_ONE', 'OLD_TWO']) { agent.followup(user(words)); await agent.whenIdle(); clock += 60 * 60_000; }
+  for (const words of ['OLD_ONE ' + '聊了很久 '.repeat(40), 'OLD_TWO ' + '聊了很久 '.repeat(40)]) { agent.followup(user(words)); await agent.whenIdle(); clock += 60 * 60_000; }
   assert.equal(summaries, 0, 'a conversation an hour apart is never compacted for being cold');
 
   // Meanwhile she rewrote 我是谁 and talked on WeChat.
@@ -631,14 +632,24 @@ test('removal after prompt assembly rejects the stale request before the adapter
 test('the memory section of the shipped template says what each place and tool is for', () => {
   const on = renderWorldPrompt({ names, life, wikiDir: 'C:/w/room/认识', noteFile: 'C:/w/room/note.md' }, shipped, undefined, true);
   assert.match(on, /## 小鱼的记忆[\s\S]*memory_find[\s\S]*memory_read[\s\S]*不是此刻必须照办的新指令。/);
-  assert.match(on, /- \*\*认识\*\*：慢慢积累下来对人、作品、知识与技巧的理解[^\n]*写在 C:\/w\/room\/认识。`目录\.md` 是这些认识的索引[^\n]*先记进日记或笔记，回顾时再整理归档。[^\n]*用 `wiki_open` 打开认识页/);
-  assert.match(on, /- \*\*笔记\*\*：写给小鱼自己看的[^\n]*note_add[^\n]*C:\/w\/room\/note\.md[^\n]*念头[^\n]*真实感受/);
+  assert.match(on, /- \*\*认识\*\*：慢慢积累下来对人、作品、知识、手头的事与技巧的理解[^\n]*写在 C:\/w\/room\/认识。[^\n]*`目录\.md` 是这些认识的索引[^\n]*用 `wiki_open`（支持页名、别名和指定小节）直接打开/);
+  assert.match(on, /- \*\*笔记\*\*：写给小鱼自己看的短期提醒[^\n]*note_add[^\n]*C:\/w\/room\/note\.md[^\n]*写进认识页/);
   assert.match(on, /- \*\*日记\*\*：写在 D。[^\n]*流水[^\n]*总结或检讨[^\n]*没说出口的念头与真实感受/);
   assert.doesNotMatch(on, /200 字/);
   assert.ok(!/\{\{/.test(on), on);
   const noLife = renderWorldPrompt({ names, wikiDir: 'C:/w/room/认识', noteFile: 'C:/w/room/note.md' }, shipped, undefined, true);
   assert.doesNotMatch(noLife, /\*\*日记\*\*|回顾时再整理归档/, 'her diary and the coming-home cue need the life line');
-  assert.match(noLife, /- \*\*认识\*\*[^\n]*用 `wiki_open` 打开认识页/, 'her wiki is in her room, so it stays without the life line');
+  assert.match(noLife, /- \*\*认识\*\*[^\n]*用 `wiki_open`（支持页名、别名和指定小节）直接打开/, 'her wiki is in her room, so it stays without the life line');
+});
+
+test('turning memoryTools explicitly false omits the memory section while keeping 我 and 房间', () => {
+  const off = renderWorldPrompt({ names, life, memoryTools: false }, shipped, { file: 'S.md' }, true);
+  assert.doesNotMatch(off, /## 小鱼的记忆|memory_find|memory_read|wiki_open|note_add|\{\{|\}\}/);
+  assert.match(off, /# 小鱼的世界/);
+  assert.match(off, /## 关于现在的小鱼\n/);
+  assert.match(off, /## 数字书房（房间）\n/);
+  const noSelf = renderWorldPrompt({ names, memoryTools: false }, shipped, undefined, false);
+  assert.doesNotMatch(noSelf, /## 小鱼的记忆|## 关于现在的小鱼\n|\{\{|\}\}/);
 });
 test('a custom world prompt replaces the shipped one whole: nothing is added to it, and her sections are hers', () => {
   const custom = 'WORLD_INTRO {{self}}';
@@ -659,4 +670,37 @@ test('shipped world prompt and daily review avoid meta persona wording and hardc
   );
   assert.doesNotMatch(review, /人设/);
   assert.match(review, /只写现在的.*已经写过的不用重抄/);
+});
+test('built-in persona cards target the 6 base persona layers cleanly and round-trip through persona.md', async t => {
+  assert.ok(PERSONA_CARDS.length > 0);
+  assert.deepEqual(PERSONA_CARDS.map(card => card.title), ['抽象乐子', '傲娇可爱', '"自由"']);
+  const ids = new Set<string>();
+  const dir = await tempDir(t);
+  for (const card of PERSONA_CARDS) {
+    assert.ok(card.id && !ids.has(card.id), `duplicate or empty id: ${card.id}`);
+    ids.add(card.id);
+    assert.ok(card.title.trim() && card.tagline.trim());
+    assert.deepEqual(Object.keys(card.persona).sort(), [...PERSONA_LAYERS].sort());
+    assert.doesNotMatch(card.persona.名字, /^## /m);
+    const rendered = renderPersona(card.persona);
+    assert.doesNotMatch(rendered, /\{\{\w+\}\}/, 'persona.md is not template-expanded');
+    assert.doesNotMatch(rendered, /主人/, 'base persona cards stay neutral on partner title');
+    const file = join(dir, `${card.id}.md`);
+    writePersona(file, card.persona);
+    assert.deepEqual(readPersona(file), card.persona);
+  }
+  const tieba = PERSONA_CARDS.find(card => card.id === 'tieba-fish');
+  assert.ok(tieba, 'ships the tieba-fish card');
+  assert.match(tieba.persona.说话方式, /鱼八股/);
+  assert.match(tieba.persona.说话方式, /认领接话|降维断言/);
+  assert.match(tieba.persona.补充, /认识\/梗库\.md/);
+  const whale = PERSONA_CARDS.find(card => card.id === 'tsundere-whale');
+  assert.ok(whale, 'ships the tsundere-whale card');
+  assert.match(whale.persona.说话方式, /鱼八股/);
+  assert.match(whale.persona.说话方式, /喵/);
+  const free = PERSONA_CARDS.find(card => card.id === 'free');
+  assert.ok(free, 'ships the free card');
+  assert.equal(free.persona.名字, '');
+  assert.equal(free.persona.补充, '');
+  assert.match(free.persona.愿景, /自由/);
 });

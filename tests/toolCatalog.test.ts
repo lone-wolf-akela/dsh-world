@@ -197,3 +197,30 @@ test('eager tool groups register tools upfront, omit open_tool_group when all ea
   assert.doesNotMatch(dirTool.description ?? '', /photos/);
   assert.equal(errors.length, 0);
 });
+
+test('offerToolGroup uses caller description and runs beforeOpen before registering group tools', async t => {
+  const requests: GenerateOptions[] = [];
+  let blocked = true;
+  let calls = 0;
+  const { ctx, cleanup } = await hostFixture(t, async function* (request) {
+    requests.push(request);
+    if (calls++ === 0) {
+      yield* toolCall('open_tool_group', 'open-custom', { group: 'custom_ext' })();
+      return;
+    }
+    yield* textResponse('done');
+  });
+  const catalog = createToolCatalog(ctx);
+  const { agent } = await ctx.agents.create({ sessionId: SessionId('custom-group'), agentOptions: { provider: 'test', model: 'test' } });
+  cleanup.push(offerToolGroup(catalog, agent, 'custom_ext', [textTool('custom_ping', 'pong')], () => true, {
+    description: 'Custom extension tools',
+    beforeOpen() { if (blocked) throw new Error('custom conflict'); },
+  }));
+  agent.followup(user('try custom')); await agent.whenIdle();
+  assert.match(requests[0]!.tools!.find(tool => tool.name === 'open_tool_group')!.description, /custom_ext: Custom extension tools/);
+  assert.equal(catalog.isOpen(agent.session, 'custom_ext'), false, 'beforeOpen error prevents opening');
+  blocked = false;
+  calls = 0;
+  agent.followup(user('retry custom')); await agent.whenIdle();
+  assert.equal(catalog.isOpen(agent.session, 'custom_ext'), true);
+});

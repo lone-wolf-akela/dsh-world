@@ -56,7 +56,7 @@ function worldConsole(react, worldId, createExtension) {
       { key: '名字', hint: '我叫什么。家的标题和记忆里我的署名都用它。', rows: 1 },
       { key: '我是谁', hint: '用一句话写我是什么样的存在。', rows: 2 },
       { key: '性格', hint: '我的脾气、偏好和小习惯。', rows: 4 },
-      { key: '说话方式', hint: '口吻、句子长短、会不会用表情。', rows: 3 },
+      { key: '说话方式', hint: '口吻、句子长短、会不会用表情。可以写几句原则，再配一两句口语例子（只学味道，不必逐字照念）；也可以按场合自己分小段写。', rows: 3 },
       { key: '愿景', hint: '你希望我成为什么样子。', rows: 4 },
       { key: '补充', hint: '其他想让我知道的底线、默契和约定。', rows: 3 },
     ]
@@ -67,6 +67,15 @@ function worldConsole(react, worldId, createExtension) {
       ;['性格', '说话方式', '愿景'].forEach(function (k) { if (p[k]) parts.push('# ' + k + '\n' + p[k]) })
       if (p['补充']) parts.push(/^#\s/.test(p['补充']) ? p['补充'] : '# 补充\n' + p['补充'])
       return parts.filter(Boolean).join('\n\n')
+    }
+    function applyPersonaCard(card) {
+      var next = {}
+      var cardPersona = (card && card.persona) || {}
+      LAYERS.forEach(function (layer) {
+        var key = layer.key
+        next[key] = typeof cardPersona[key] === 'string' ? cardPersona[key] : ''
+      })
+      return next
     }
 
     var CSS = [
@@ -96,13 +105,15 @@ function worldConsole(react, worldId, createExtension) {
       '.dw-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}',
       '.dw-ghost{font:500 12px/1.2 var(--serif);letter-spacing:.14em;white-space:nowrap;padding:8px 16px;border-radius:999px;cursor:pointer;border:1px solid var(--line);background:transparent;color:var(--soft);transition:border-color .2s,color .2s}',
       '.dw-ghost:hover,.dw-ghost.on{border-color:var(--gold);color:var(--ink)}',
+      '.dw-ghost.dw-danger:hover,.dw-ghost.dw-danger.on{border-color:var(--warn);color:var(--warn)}',
+      '.dw-ghost:disabled{opacity:.45;cursor:default}',
       '.dw select.dw-world-select{appearance:base-select;min-width:104px;max-width:188px;font:500 12px/1.2 var(--serif);letter-spacing:.08em;padding:8px 14px;border-radius:999px;cursor:pointer;border:1px solid var(--line);background:color-mix(in srgb,currentColor 4%,transparent);color:var(--ink);transition:border-color .2s,background .2s,box-shadow .2s}',
       '.dw select.dw-world-select:hover,.dw select.dw-world-select:open{border-color:var(--gold);background:color-mix(in srgb,var(--gold) 10%,transparent)}',
       '.dw select.dw-world-select:focus-visible{outline:none;border-color:var(--gold);box-shadow:0 0 0 3px var(--glow)}',
       '.dw select.dw-world-select::picker-icon{color:var(--soft);transition:transform .2s,color .2s}',
       '.dw select.dw-world-select:open::picker-icon{color:var(--gold);transform:rotate(180deg)}',
-      '.dw select.dw-world-select::picker(select){appearance:base-select;margin-top:6px;padding:4px;border-radius:12px;border:1px solid var(--line);background:var(--dsw-alias-background-primary,Canvas);color:var(--ink);box-shadow:0 14px 30px -12px color-mix(in srgb,#000 35%,transparent)}',
-      '.dw select.dw-world-select option{padding:7px 12px;border-radius:8px;font:500 12px/1.4 var(--serif);letter-spacing:.05em;color:var(--ink);background:var(--dsw-alias-background-primary,Canvas);cursor:pointer}',
+      '.dw select.dw-world-select::picker(select){appearance:base-select;margin-top:6px;padding:4px;border-radius:12px;border:1px solid var(--line);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,Canvas));color:var(--ink);box-shadow:0 14px 30px -12px color-mix(in srgb,#000 35%,transparent)}',
+      '.dw select.dw-world-select option{padding:7px 12px;border-radius:8px;font:500 12px/1.4 var(--serif);letter-spacing:.05em;color:var(--ink);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,Canvas));cursor:pointer}',
       '.dw select.dw-world-select option:hover,.dw select.dw-world-select option:focus-visible{background:var(--glow)}',
       '.dw select.dw-world-select option:checked{font-weight:600}',
       '.dw select.dw-world-select option::checkmark{color:var(--gold);font-size:11px}',
@@ -117,6 +128,8 @@ function worldConsole(react, worldId, createExtension) {
       '.dw-pane{display:flex;flex-direction:column;gap:14px}',
       '.dw-room{width:100%;aspect-ratio:3/2;border:1px solid var(--line);border-radius:10px;background:#F7EEE2}',
       '.dw-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}',
+      '.dw-home-item{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}.dw-home-item.dw-first{margin-top:0;padding-top:0;border-top:0}',
+      '.dw-home-label{font-weight:600;font-size:12px;margin-bottom:2px}',
       '.dw-card{min-width:0;border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:var(--paper);animation:dw-rise .45s both}',
       '@keyframes dw-rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}',
       '.dw-card h4{margin:0 0 10px;font:600 13px var(--serif);letter-spacing:.14em;display:flex;align-items:center;gap:8px}',
@@ -132,13 +145,15 @@ function worldConsole(react, worldId, createExtension) {
       '.dw-layer{display:grid;grid-template-columns:96px 1fr;gap:4px 16px;padding:14px 0;border-bottom:1px dashed var(--line)}',
       '.dw-layer:last-child{border-bottom:0}.dw-layer label{font:600 14px var(--serif);letter-spacing:.1em;padding-top:6px}',
       '.dw-layer small{grid-column:2;color:var(--soft);font-size:11.5px}',
+      '.dw-pcard-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}',
+      '.dw-btn.dw-pcard-btn{padding:3px 10px;font-size:12px;border-radius:6px}',
       '.dw textarea,.dw input[type=text]{width:100%;font:inherit;color:inherit;background:color-mix(in srgb,currentColor 2%,transparent);border:1px solid var(--line);border-radius:8px;padding:8px 10px;resize:vertical;transition:border-color .2s,box-shadow .2s}',
       '.dw textarea:focus,.dw input[type=text]:focus{outline:none;border-color:var(--gold);box-shadow:0 0 0 3px var(--glow)}',
       '.dw input.dw-name{font:600 18px var(--serif);letter-spacing:.06em}',
       '.dw-code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:12px;line-height:1.6;min-height:340px}',
-      '.dw-bar{position:sticky;bottom:0;display:flex;align-items:center;gap:10px;padding:10px 0 2px;background:linear-gradient(transparent,var(--dsw-alias-background-primary,transparent) 40%)}',
+      '.dw-bar{position:sticky;bottom:0;display:flex;align-items:center;gap:10px;padding:10px 0 2px;background:linear-gradient(transparent,var(--dsw-alias-bg-base,transparent) 40%)}',
       '.dw-btn{flex-shrink:0;white-space:nowrap;font:inherit;cursor:pointer;border:1px solid var(--line);background:transparent;color:inherit;border-radius:8px;padding:6px 14px;transition:border-color .2s,background .2s}',
-      '.dw-btn:hover{border-color:var(--gold)}.dw-btn.primary{background:var(--gold);border-color:var(--gold);color:#fffaf0}.dw-btn:disabled{opacity:.45;cursor:default}',
+      '.dw-btn:hover{border-color:var(--gold)}.dw-btn.primary{background:var(--gold);border-color:var(--gold);color:#fffaf0}.dw-btn.danger{background:var(--warn);border-color:var(--warn);color:#fffaf0}.dw-btn:disabled{opacity:.45;cursor:default}',
       '.dw-preview{white-space:pre-wrap;font-family:var(--serif);font-size:12.5px;margin:0;max-height:260px;overflow:auto}',
       '.dw-chip{display:inline-block;font-size:11px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);color:var(--soft)}',
       '.dw table{width:100%;border-collapse:collapse}.dw td{padding:3px 6px;vertical-align:top;border-bottom:1px solid color-mix(in srgb,currentColor 6%,transparent)}',
@@ -170,31 +185,47 @@ function worldConsole(react, worldId, createExtension) {
       '.dw-va-guide{stroke:var(--ink);stroke-opacity:.32;stroke-width:.005;stroke-dasharray:.018 .018;pointer-events:none}',
       '.dw-va-quad{font:.065px var(--serif);fill:var(--soft);letter-spacing:.006px}',
       '.dw-va-path{stroke:var(--gold);stroke-width:.011;stroke-linecap:round;pointer-events:none}',
-      '.dw-va-event{stroke:#fffaf0;stroke-width:.006;cursor:pointer;transition:opacity .12s}',
+      '.dw-va-event{stroke:#fffaf0;stroke-width:.006;cursor:pointer;transition:opacity .12s;outline:none}',
       '.dw-va-event:hover,.dw-va-event:focus-visible{stroke:var(--ink);stroke-width:.012;outline:none}',
       '.dw-va-now-halo{fill:none;stroke:var(--ink);stroke-width:.009;stroke-opacity:.55;transform-box:fill-box;transform-origin:center;pointer-events:none}',
-      '.dw-va-now-ring{fill:var(--dsw-alias-background-primary,#fffaf0);stroke:var(--ink);stroke-width:.011;cursor:pointer}',
+      '.dw-va-now-ring{fill:var(--dsw-alias-bg-base,#fffaf0);stroke:var(--ink);stroke-width:.011;cursor:pointer;outline:none}',
+      '.dw-va-now-ring:hover,.dw-va-now-ring:focus-visible{stroke:var(--gold);outline:none}',
       '.dw-va-now-core{fill:var(--ink);pointer-events:none}',
-      '.dw-va-now-label{font:.068px var(--serif);font-weight:600;fill:var(--ink);paint-order:stroke;stroke:var(--dsw-alias-background-primary,#fffaf0);stroke-width:.022;stroke-linejoin:round;pointer-events:none}',
+      '.dw-va-now-label{font:.068px var(--serif);font-weight:600;fill:var(--ink);paint-order:stroke;stroke:var(--dsw-alias-bg-base,#fffaf0);stroke-width:.022;stroke-linejoin:round;pointer-events:none}',
       '@media (prefers-reduced-motion:no-preference){.dw-va-now-halo{animation:dw-va-pulse 2.2s ease-out infinite}}',
       '@keyframes dw-va-pulse{from{transform:scale(.95);opacity:.65}to{transform:scale(1.95);opacity:0}}',
       '.dw-va-legend{display:flex;flex-wrap:wrap;justify-content:center;gap:4px 12px;margin-top:8px;font-size:11.5px;color:var(--soft)}',
       '.dw-va-legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:-1px}',
-      '.dw-va-legend i.dw-va-swatch-now{background:var(--ink);box-shadow:0 0 0 1.5px var(--dsw-alias-background-primary,#fffaf0),0 0 0 2.5px var(--ink)}',
-      '.dw-va-subhead{margin:0 0 8px;font:600 12px var(--serif);letter-spacing:.08em;color:var(--soft)}',
+      '.dw-va-legend i.dw-va-swatch-now{background:var(--ink);box-shadow:0 0 0 1.5px var(--dsw-alias-bg-base,#fffaf0),0 0 0 2.5px var(--ink)}',
+      '.dw-va-subhead{margin:0;font:600 12px var(--serif);letter-spacing:.08em;color:var(--soft)}',
+      '.dw-va-subhead-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 8px}',
+      '.dw-va-zoom{display:inline-flex;align-items:center;gap:6px;font:11px var(--sans);color:var(--soft);font-variant-numeric:tabular-nums}',
+      '.dw-va-mini-btn{border:1px solid var(--line);background:transparent;color:var(--soft);border-radius:6px;padding:1px 7px;font:inherit;font-size:11px;line-height:1.4;cursor:pointer}',
+      '.dw-va-mini-btn:hover,.dw-va-mini-btn:focus-visible{color:var(--ink);border-color:var(--soft);outline:none}',
+      '.dw-va-hint{margin:0 0 10px;font-size:11.5px;color:var(--soft)}',
+      '.dw-va-voice-box{margin:0 0 12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:color-mix(in srgb,var(--gold) 5%,transparent)}',
+      '.dw-va-voice-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums}',
+      '.dw-va-voice-head i{display:inline-block;width:8px;height:8px;border-radius:50%;flex:none}',
+      '.dw-va-voice-head b{color:var(--ink);font-weight:600}',
+      '.dw-va-voice-head .dw-va-mini-btn{margin-left:auto}',
+      '.dw-va-voice-text{margin:6px 0 0;font:13px/1.6 var(--serif);color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}',
       '.dw-va-line-wrap{position:relative;width:100%;margin-block:auto}',
       '@container va-charts (inline-size >= 680px){.dw-va-charts{grid-template-columns:minmax(0,1.06fr) minmax(300px,1fr);gap:20px}.dw-va-col-plot{border-top:0;padding-top:0;border-left:1px dashed var(--line);padding-inline-start:20px}.dw-va-wrap{max-width:none}.dw-va-plot{max-width:none}}',
       '.dw-va-line-svg{display:block;width:100%;height:auto;overflow:visible}',
+      '.dw-va-line-svg.zoomed,.dw-va-plot.zoomed{cursor:grab;overflow:hidden}',
+      '.dw-va-line-svg.zoomed.dragging,.dw-va-plot.zoomed.dragging{cursor:grabbing}',
       '.dw-va-grid{stroke:var(--line);stroke-width:1}',
       '.dw-va-zero{stroke:var(--soft);stroke-width:1;stroke-opacity:.5;stroke-dasharray:4 4}',
       '.dw-va-tick{font:10.5px ui-monospace,SFMono-Regular,Consolas,monospace;fill:var(--soft);font-variant-numeric:tabular-nums}',
       '.dw-va-series{fill:none;stroke:var(--gold);stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round;pointer-events:none}',
       '.dw-va-line-dot{stroke:#fffaf0;stroke-width:1.4;pointer-events:none}',
-      '.dw-va-line-now-ring{fill:var(--dsw-alias-background-primary,#fffaf0);stroke:var(--ink);stroke-width:1.8;pointer-events:none}',
+      '.dw-va-line-sel,.dw-va-event-sel{fill:none;stroke:var(--ink);pointer-events:none}',
+      '.dw-va-line-sel{stroke-width:2}',
+      '.dw-va-line-now-ring{fill:var(--dsw-alias-bg-base,#fffaf0);stroke:var(--ink);stroke-width:1.8;pointer-events:none}',
       '.dw-va-line-now-core{fill:var(--ink);pointer-events:none}',
-      '.dw-va-line-now-label{font:600 10.5px var(--serif);fill:var(--ink);paint-order:stroke;stroke:var(--dsw-alias-background-primary,#fffaf0);stroke-width:3;stroke-linejoin:round;pointer-events:none}',
+      '.dw-va-line-now-label{font:600 10.5px var(--serif);fill:var(--ink);paint-order:stroke;stroke:var(--dsw-alias-bg-base,#fffaf0);stroke-width:3;stroke-linejoin:round;pointer-events:none}',
       '.dw-va-hit{fill:transparent;cursor:pointer;outline:none}',
-      '.dw-va-tip{position:absolute;z-index:5;pointer-events:none;transform:translate(-50%,-115%);min-width:140px;max-width:240px;padding:6px 9px;border-radius:8px;border:1px solid var(--line);background:var(--dsw-alias-background-primary,#fffaf0);color:var(--ink);box-shadow:0 8px 20px -8px color-mix(in srgb,#000 35%,transparent);font-size:11.5px;line-height:1.45;font-variant-numeric:tabular-nums;white-space:nowrap}',
+      '.dw-va-tip{position:absolute;z-index:5;pointer-events:none;transform:translate(-50%,-115%);min-width:140px;max-width:240px;padding:6px 9px;border-radius:8px;border:1px solid var(--line);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base,#fffaf0));color:var(--ink);box-shadow:0 8px 20px -8px color-mix(in srgb,#000 35%,transparent);font-size:11.5px;line-height:1.45;font-variant-numeric:tabular-nums;white-space:nowrap}',
       '.dw-va-tip.left{transform:translate(-8%,-115%)}.dw-va-tip.right{transform:translate(-92%,-115%)}.dw-va-tip.below{transform:translate(-50%,18%)}.dw-va-tip.left.below{transform:translate(-8%,18%)}.dw-va-tip.right.below{transform:translate(-92%,18%)}',
       '.dw-va-tip-head{display:flex;align-items:center;gap:6px;font-weight:600}',
       '.dw-va-tip-head i{display:inline-block;width:7px;height:7px;border-radius:50%;flex:none}',
@@ -204,6 +235,77 @@ function worldConsole(react, worldId, createExtension) {
     function ensureStyle() {
       if (document.getElementById('dsh-world-console-style')) return
       var tag = document.createElement('style'); tag.id = 'dsh-world-console-style'; tag.textContent = CSS; document.head.appendChild(tag)
+    }
+
+    // 小屋设置专属样式（手账纸面 5 份 + 跟随宿主骨架 1 份），构建时由 scripts/build-client.mjs
+    // 自动限定到 .dw-page.dw-handbook-paper / .dw-page.dw-handbook-host，绝不影响外部扁平控制台。
+    var CONSOLE_THEME_CSS = /*@css:console-theme.css*/''
+    var DW_PAGE_CSS_MERGED = /*@css:console-pages.css*/''
+    var PINK_SETTINGS_CSS = /*@css:console-pink-columns.css*/''
+    var CONSOLE_SETTINGS_SKIN_CSS = /*@css:console-settings-skin.css*/''
+    var CONSOLE_SETTINGS_LAYOUT_CSS = /*@css:console-settings-layout.css*/''
+    var CONSOLE_HOST_CSS = /*@css:console-host.css*/''
+
+    var APPEARANCE_KEY = 'dsh-world.console-appearance'
+    var APPEARANCE_PAPER = 'paper'
+    var APPEARANCE_HOST = 'host'
+    var HANDBOOK_STYLE_TAGS = [
+      ['dsh-world-handbook-theme-style', CONSOLE_THEME_CSS],
+      ['dsh-world-handbook-pages-style', DW_PAGE_CSS_MERGED],
+      ['dsh-world-handbook-pink-columns-style', PINK_SETTINGS_CSS],
+      ['dsh-world-handbook-settings-skin', CONSOLE_SETTINGS_SKIN_CSS],
+      ['dsh-world-handbook-settings-layout', CONSOLE_SETTINGS_LAYOUT_CSS],
+      ['dsh-world-handbook-host-style', CONSOLE_HOST_CSS],
+    ]
+    function hostThemeIsDark() {
+      try {
+        if (typeof document !== 'undefined') {
+          var nodes = [document.documentElement, document.body]
+          for (var i = 0; i < nodes.length; i++) {
+            var node = nodes[i]
+            if (!node) continue
+            var marker = ''
+            if (typeof node.getAttribute === 'function') {
+              marker = node.getAttribute('data-theme') || node.getAttribute('data-color-scheme') || node.getAttribute('data-mode') || node.getAttribute('data-appearance') || ''
+            }
+            if (/dark/i.test(marker)) return true
+            if (/light/i.test(marker)) return false
+            var cls = String(node.className || '')
+            if (/\b(dark|theme-dark|dark-theme)\b/i.test(cls)) return true
+            if (/\b(light|theme-light|light-theme)\b/i.test(cls)) return false
+          }
+        }
+        if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+          return window.matchMedia('(prefers-color-scheme: dark)').matches === true
+        }
+      } catch (e) {}
+      return false
+    }
+    function savedConsoleAppearance() {
+      try {
+        var value = window.localStorage && window.localStorage.getItem(APPEARANCE_KEY)
+        return value === APPEARANCE_PAPER || value === APPEARANCE_HOST ? value : ''
+      } catch (e) { return '' }
+    }
+    function resolveConsoleAppearance(saved, hostDark) {
+      if (saved === APPEARANCE_PAPER || saved === APPEARANCE_HOST) return saved
+      return hostDark ? APPEARANCE_HOST : APPEARANCE_PAPER
+    }
+    function readConsoleAppearance() { return resolveConsoleAppearance(savedConsoleAppearance(), hostThemeIsDark()) }
+    function writeConsoleAppearance(mode) {
+      if (mode !== APPEARANCE_PAPER && mode !== APPEARANCE_HOST) return
+      try { if (window.localStorage) window.localStorage.setItem(APPEARANCE_KEY, mode) } catch (e) {}
+    }
+    function ensureHandbookStyle() {
+      if (typeof document === 'undefined' || !document.head) return
+      for (var i = 0; i < HANDBOOK_STYLE_TAGS.length; i++) {
+        var id = HANDBOOK_STYLE_TAGS[i][0], css = HANDBOOK_STYLE_TAGS[i][1]
+        if (document.getElementById(id)) continue
+        var tag = document.createElement('style')
+        tag.id = id
+        tag.textContent = css
+        document.head.appendChild(tag)
+      }
     }
 
     function Card(props) {
@@ -309,7 +411,9 @@ function worldConsole(react, worldId, createExtension) {
       }, [offset, props.tick])
       return h('div', { className: 'dw-pane' },
         h(Card, { title: '我收藏的照片' },
-          h('div', { className: 'dw-muted' }, '我用 keep_photo 收藏照片。列表只读取说明，点开才加载图片。'),
+          h('div', { className: 'dw-muted' }, props.enabled === false
+            ? '内置收藏相册工具已关闭（photos.enabled: false），不再向家会话注册 keep_photo / list_photos / forget_photo。已有收藏文件与索引仍保留，以下为只读记录。'
+            : '我用 keep_photo 收藏照片。列表只读取说明，点开才加载图片。'),
           error ? h('div', { className: 'dw-bad', role: 'alert' }, error) : null,
           page.photos.length ? page.photos.map(function (photo) {
             return h('div', { className: 'dw-setting', key: photo.id },
@@ -322,26 +426,42 @@ function worldConsole(react, worldId, createExtension) {
             h('span', { className: 'dw-muted' }, '共 ' + page.total + ' 张 · 第 ' + (Math.floor(offset / 12) + 1) + ' 页'),
             h('button', { className: 'dw-btn', disabled: !page.hasMore, onClick: function () { setOffset(offset + 12); setOpen(null) } }, '下一页'))))
     }
-    /** 分层人设：每层一张卡，右边是她实际读到的样子。 */
+    /** 分层人设：每层一张卡，右边是她实际读到的样子；人设卡只填入基础人设编辑框，保存前不改磁盘。 */
     function PersonaEditor(props) {
       var state = useState(null), persona = state[0], setPersona = state[1]
       var savedState = useState(null), saved = savedState[0], setSaved = savedState[1]
+      var cardsState = useState([]), cards = cardsState[0], setCards = cardsState[1]
       var msgState = useState(''), msg = msgState[0], setMsg = msgState[1]
       var busyState = useState(false), busy = busyState[0], setBusy = busyState[1]
       useEffect(function () {
-        api('prompts').then(function (b) { setPersona(b.persona); setSaved(b.persona) }, function (e) { setMsg('读取失败：' + (e.message || e)) })
+        api('prompts').then(function (b) { setPersona(b.persona); setSaved(b.persona); setCards(list(b.personaCards)) }, function (e) { setMsg('读取失败：' + (e.message || e)) })
       }, [])
       if (!persona) return h('div', { className: 'dw-muted' }, msg || '读取中…')
       var dirty = JSON.stringify(persona) !== JSON.stringify(saved)
       function set(key, value) { var next = Object.assign({}, persona); next[key] = value; setPersona(next); setMsg('') }
+      function fillCard(card) {
+        setPersona(applyPersonaCard(card))
+        setMsg('已填入「' + card.title + '」，点「保存人设」写入 persona.md。')
+      }
+      function clearPersona() {
+        setPersona(applyPersonaCard(null))
+        setMsg('已清空，点「保存人设」写入（全部留空会移除 persona.md）。')
+      }
       function save() {
         setBusy(true)
-        post('persona', persona).then(function () { setSaved(persona); setMsg('已保存。想让家会话下轮生效，可点击「仅应用已保存设置」。'); if (props.onSaved) props.onSaved() },
+        post('persona', persona).then(function () { setSaved(persona); setMsg('已保存。当前会话默认在下次压缩、久未开口变冷或新开会话时生效；想让家会话下轮立即生效，可点击上方的「仅应用已保存设置」。'); if (props.onSaved) props.onSaved() },
           failedTo(setMsg)).then(function () { setBusy(false) })
       }
       var preview = renderPersona(persona)
       return h('div', { className: 'dw-pane' },
-        h(Card, { title: '我是谁' }, h('div', { className: 'dw-muted' }, '在这个世界的会话中，系统提示词按「我」→ 世界提示词 → 这里的人设 的顺序组装。DSH 里的系统人设不会自动带入，需要保留的内容可以复制到这里。建议尽量用第一人称（「我…」）来写，减少视角割裂。'), LAYERS.map(function (layer) {
+        h(Card, { title: '我是谁' },
+          h('div', { className: 'dw-muted' }, '在这个世界的会话中，系统提示词按「我」→ 世界提示词 → 这里的人设 的顺序组装。DSH 里的系统人设不会自动带入，需要保留的内容可以复制到这里。建议尽量用第一人称（「我…」）来写，减少视角割裂。'),
+          h('div', { className: 'dw-pcard-row', role: 'group', 'aria-label': '人设预设' },
+            cards.map(function (card) {
+              return h('button', { key: card.id, type: 'button', className: 'dw-btn dw-pcard-btn', title: card.tagline || '', onClick: function () { fillCard(card) } }, card.title)
+            }),
+            h('button', { key: 'custom', type: 'button', className: 'dw-btn dw-pcard-btn', title: '清空全部人设字段，从空白开始自己写。', onClick: clearPersona }, '自定义')),
+          LAYERS.map(function (layer) {
           var common = { id: 'dw-' + layer.key, value: persona[layer.key] || '', onChange: function (e) { set(layer.key, e.target.value) } }
           return h('div', { className: 'dw-layer', key: layer.key },
             h('label', { htmlFor: common.id }, layer.key),
@@ -364,7 +484,7 @@ function worldConsole(react, worldId, createExtension) {
         setLimit({ draft: limit.draft, busy: true, message: '' })
         post(route, { [field]: maxChars }).then(function (result) {
           onSaved(field, result[field])
-          setLimit({ draft: null, busy: false, message: '已保存。家会话可点「仅应用已保存设置」。' })
+          setLimit({ draft: null, busy: false, message: '已保存。默认在下次压缩、久未开口变冷或新开会话时生效；想让家会话下轮立即生效，可点上方的「仅应用已保存设置」。' })
         }, failedTo(function (message) { setLimit({ draft: limit.draft, busy: false, message: message }) }))
       }
       return [
@@ -636,13 +756,38 @@ function worldConsole(react, worldId, createExtension) {
           if (props.onSaved) props.onSaved()
         }, failedTo(setMsg)).then(function () { setBusy(false) })
       }
-      return h(Card, { title: '工作区权限' },
-        h('div', { className: 'dw-muted' }, '仅用于此工作区新建的会话；已有会话保留各自的权限。'),
-        h('div', { className: 'dw-setting' },
-          h('select', { value: draft, disabled: busy, 'aria-label': '新建会话默认权限', onChange: function (e) { setSelection({ saved: selection.saved, draft: e.target.value }); setMsg('') } },
-            workspace.options.map(function (option) { return h('option', { key: option.value, value: option.value, title: option.description }, option.name) })),
-          h('button', { className: 'dw-btn', disabled: busy || draft === selection.saved || !selected, onClick: save }, busy ? '保存中…' : '保存')),
-        selected && selected.description ? h('div', { className: 'dw-muted' }, selected.description) : null,
+      function body() {
+        return [
+          props.embedded ? h('div', { key: 'l', className: 'dw-home-label' }, '工作区权限') : null,
+          h('div', { key: 'h', className: 'dw-muted' }, '仅用于此工作区新建的会话；已有会话保留各自的权限。'),
+          h('div', { key: 's', className: 'dw-setting' },
+            h('select', { value: draft, disabled: busy, 'aria-label': '新建会话默认权限', onChange: function (e) { setSelection({ saved: selection.saved, draft: e.target.value }); setMsg('') } },
+              workspace.options.map(function (option) { return h('option', { key: option.value, value: option.value, title: option.description }, option.name) })),
+            h('button', { className: 'dw-btn', disabled: busy || draft === selection.saved || !selected, onClick: save }, busy ? '保存中…' : '保存')),
+          selected && selected.description ? h('div', { key: 'd', className: 'dw-muted' }, selected.description) : null,
+          h(Status, { key: 'st', msg: msg }),
+        ]
+      }
+      return props.embedded
+        ? h('div', { className: 'dw-home-item' + (props.first ? ' dw-first' : '') }, body())
+        : h(Card, { title: '工作区权限' }, body())
+    }
+    /** 记忆系统总开关：关闭后不注入记忆块、不挂记忆工具、不自动联想也不新记归档，配合关闭外部渠道即为纯聊天。 */
+    function MemorySwitch(props) {
+      var msgState = useState(''), msg = msgState[0], setMsg = msgState[1]
+      var busyState = useState(false), busy = busyState[0], setBusy = busyState[1]
+      function toggle(on) {
+        setBusy(true)
+        post('memory', { enabled: on }).then(function () {
+          setMsg(on ? '已开启。记忆块与工具会在下一轮恢复。' : '已关闭。已有记忆保留；配合关闭外部渠道即为纯聊天。')
+          if (props.onSaved) props.onSaved()
+        }, failedTo(setMsg)).then(function () { setBusy(false) })
+      }
+      return h('div', { className: 'dw-home-item' + (props.first ? ' dw-first' : '') },
+        h('label', { className: 'dw-setting' },
+          h('input', { type: 'checkbox', checked: props.on, disabled: busy, 'aria-label': '记忆系统', onChange: function (e) { toggle(e.target.checked) } }),
+          ' ', h('b', null, '记忆系统'), h('span', { className: 'dw-muted' }, ' · ' + (props.on ? '已开启' : '已关闭'))),
+        h('div', { className: 'dw-muted' }, '关闭后不注入记忆块、不挂记忆工具，也不新记归档；已有记忆保留，配合关闭外部渠道即为纯聊天。'),
         h(Status, { msg: msg }))
     }
     function encodeModelKey(provider, model) {
@@ -870,11 +1015,49 @@ function worldConsole(react, worldId, createExtension) {
           if (props.onSaved) props.onSaved()
         }, failedTo(setMsg)).then(function () { setBusy(false) })
       }
-      return h(Card, { title: '回顾后自动压缩' },
-        h('div', { className: 'dw-muted' }, '每晚回顾结束、家空闲后，自动压缩一次家会话，换上我刚改写的「我」文件，再重读近期聊天。'),
+      function body() {
+        return [
+          h('label', { key: 'l', className: 'dw-setting' },
+            h('input', { type: 'checkbox', checked: props.on, disabled: busy, 'aria-label': '回顾后自动压缩', onChange: function (e) { toggle(e.target.checked) } }),
+            ' ', props.embedded ? [h('b', { key: 't' }, '回顾后自动压缩'), h('span', { key: 's', className: 'dw-muted' }, ' · ' + (props.on ? '已开启' : '已关闭'))] : (props.on ? '已开启' : '已关闭')),
+          h('div', { key: 'h', className: 'dw-muted' }, '每晚回顾结束、家空闲后，自动压缩一次家会话，换上我刚改写的「我」文件，再重读近期聊天。'),
+          h(Status, { key: 'st', msg: msg }),
+        ]
+      }
+      return props.embedded
+        ? h('div', { className: 'dw-home-item' + (props.first ? ' dw-first' : '') }, body())
+        : h(Card, { title: '回顾后自动压缩' }, body())
+    }
+    /** 连续性压缩开关：仅在 dsh-world 压缩下生效；宿主自带压缩时置灰并保留已保存偏好。 */
+    function ContinuityCompaction(props) {
+      var engine = props.homeCompaction
+      var unsupported = engine === 'host' || engine === 'unavailable'
+      var msgState = useState(''), msg = msgState[0], setMsg = msgState[1]
+      var busyState = useState(false), busy = busyState[0], setBusy = busyState[1]
+      function toggle(on) {
+        setBusy(true)
+        post('continuity-compaction', { on: on }).then(function () {
+          setMsg(on ? '已开启。下次用 dsh-world 压缩时将参考上一轮摘要保留持续中的状态。' : '已关闭。压缩将只整理本次对话，不合并旧摘要。')
+          if (props.onSaved) props.onSaved()
+        }, failedTo(setMsg)).then(function () { setBusy(false) })
+      }
+      var statusText = engine === 'host'
+        ? '仅 dsh-world 压缩生效'
+        : engine === 'unavailable'
+          ? '未加载压缩服务'
+          : (props.on ? '已开启' : '已关闭')
+      var hint = engine === 'host'
+        ? '当前使用的是宿主/预设自带的压缩（如 DSH 默认压缩），本开关不生效；切换到 dsh-world 预设（启用 dsh-world 压缩）后生效。'
+        : engine === 'unavailable'
+          ? '当前未加载压缩服务，暂无法生效。'
+          : engine === 'world'
+            ? '开启后压缩会参考上一轮摘要，只保留仍在持续的事项（最多 5 条、约 400 字内），已完结的自动淘汰；下次压缩生效。'
+            : '仅在使用 dsh-world 压缩时生效；宿主自带压缩不受影响。'
+      return h('div', { className: 'dw-home-item' + (props.first ? ' dw-first' : '') },
         h('label', { className: 'dw-setting' },
-          h('input', { type: 'checkbox', checked: props.on, disabled: busy, 'aria-label': '回顾后自动压缩', onChange: function (e) { toggle(e.target.checked) } }),
-          ' ', props.on ? '已开启' : '已关闭'),
+          h('input', { type: 'checkbox', checked: Boolean(props.on), disabled: busy || unsupported, 'aria-label': '连续性压缩', onChange: function (e) { toggle(e.target.checked) } }),
+          ' ', h('b', null, '连续性压缩'), h('span', { className: 'dw-muted' }, ' · ' + statusText)),
+        h('div', { className: 'dw-muted' }, hint),
         h(Status, { msg: msg }))
     }
     /** 每日回顾和早上兜底的时间：留空恢复默认；保存后已排好的回顾和早上闹钟立刻改到新时间。 */
@@ -914,112 +1097,232 @@ function worldConsole(react, worldId, createExtension) {
     }
     var VA_VIEW = { x: -1.04, y: -1.14, w: 2.08, h: 2.28 }
     var VA_QUADRANTS = [['愉快 · 激动', .98, -1.05, 'end'], ['愉快 · 放松', .98, 1.10, 'end'], ['低落 · 乏力', -.98, 1.10, 'start'], ['难受 · 紧张', -.98, -1.05, 'start']]
+    function clampNum(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v }
     function signedVa(n) { return (n >= 0 ? '+' : '') + Number(n).toFixed(2) }
+    function clockTick(ms, zone, showSec) {
+      var iso = new Date(ms).toISOString()
+      if (!showSec) return clock(iso, zone)
+      try { return new Date(ms).toLocaleTimeString('zh-CN', { timeZone: zone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit' }) } catch (e) { return clock(iso, zone) }
+    }
     function trailKindLabel(kind) {
       var info = kind && TRAIL_KINDS[kind]
-      if (!info) return '漂移'
+      if (!info) return '事件'
       return info[2] && info[2] !== info[0] ? info[0] + '（' + info[2] + '）' : info[0]
+    }
+    function trailItemKey(item) { return item ? (item.t + '|' + (item.k || (item.isNow ? 'now' : ''))) : '' }
+    function trailVaText(v, a) { return 'V ' + signedVa(v) + ' · A ' + signedVa(a) }
+    function trailTitle(item, zone) {
+      var head = item.isNow ? ('此刻' + (item.k ? ' · ' + trailKindLabel(item.k) : '')) : trailKindLabel(item.k)
+      var when = item.t ? (item.isNow ? '（' + local(item.t, zone) + '）' : local(item.t, zone) + ' ') : ''
+      return (item.isNow ? head + when : when + head) + ' · V ' + signedVa(item.v) + ' A ' + signedVa(item.a)
+    }
+    function isTrailEventPoint(p) {
+      return Boolean(p && Number.isFinite(p.v) && Number.isFinite(p.a) && p.k && TRAIL_KINDS[p.k])
+    }
+    function useWheelZoom(ref, active, handler) {
+      var fnRef = useRef(handler)
+      fnRef.current = handler
+      useEffect(function () {
+        var el = ref.current
+        if (!active || !el || !el.addEventListener) return
+        var listener = function (e) { fnRef.current(e) }
+        el.addEventListener('wheel', listener, { passive: false })
+        return function () { el.removeEventListener('wheel', listener) }
+      }, [active])
     }
     function trailTip(item, zone, leftPct, topPct) {
       var isNow = item.isNow === true
       var info = item.k && TRAIL_KINDS[item.k]
       var color = isNow ? 'var(--ink)' : info ? info[1] : 'var(--gold)'
       var title = isNow ? '此刻' : trailKindLabel(item.k)
-      var align = leftPct < 20 ? ' left' : leftPct > 80 ? ' right' : ''
-      var vert = topPct < 26 ? ' below' : ''
-      var sum = item.v + item.a
+      var lx = clampNum(leftPct, 0, 100), ty = clampNum(topPct, 0, 100)
+      var align = lx < 20 ? ' left' : lx > 80 ? ' right' : ''
+      var vert = ty < 26 ? ' below' : ''
       return h('div', {
         className: 'dw-va-tip' + align + vert,
         role: 'tooltip',
-        style: { left: leftPct.toFixed(2) + '%', top: topPct.toFixed(2) + '%' },
+        style: { left: lx.toFixed(2) + '%', top: ty.toFixed(2) + '%' },
       },
         h('div', { className: 'dw-va-tip-head' },
           h('i', { style: { background: color } }),
           h('span', null, title)),
         item.t ? h('div', { className: 'dw-va-tip-meta' }, local(item.t, zone)) : null,
-        h('div', null, 'V ' + signedVa(item.v) + ' · A ' + signedVa(item.a) + ' · V+A ' + signedVa(sum)))
+        h('div', null, trailVaText(item.v, item.a)))
     }
-    /** V-A 平面：x = 效价，y = -唤醒度（向上为高唤醒）。越早的路线越淡；「此刻」用高对比准星与常驻标签置顶。 */
+    function trailZoomBar(scale, onReset) {
+      if (!(scale > 1.01)) return null
+      return h('span', { className: 'dw-va-zoom' },
+        h('span', null, scale.toFixed(scale >= 10 ? 0 : 1) + '×'),
+        h('button', { type: 'button', className: 'dw-va-mini-btn', onClick: onReset }, '重置'))
+    }
+    function pickOnKey(e, fn) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fn() }
+    }
+    /** V-A 平面：x = 效价，y = -唤醒度（向上为高唤醒）。仅绘制真实事件点，支持点击看内心 OS、滚轮缩放与拖动平移。 */
     function TrailPlot(props) {
-      var pts = list(props.points), n = pts.length, zone = props.zone
-      var cur = props.now || pts[n - 1]
+      var pts = list(props.points).filter(isTrailEventPoint), n = pts.length, zone = props.zone
+      var cur = props.now && Number.isFinite(props.now.v) && Number.isFinite(props.now.a) ? props.now : pts[n - 1]
+      var nowEventKey = cur && n && Date.parse(cur.t) === Date.parse(pts[n - 1].t) ? pts[n - 1].k : undefined
       var hoverState = useState(null), hovered = hoverState[0], setHovered = hoverState[1]
+      var viewState = useState(null), zoomView = viewState[0], setZoomView = viewState[1]
+      var dragState = useState(false), dragging = dragState[0], setDragging = dragState[1]
+      var svgRef = useRef(null), dragRef = useRef(null), skipClickRef = useRef(false)
+      var activeView = zoomView || VA_VIEW
+      var scale = VA_VIEW.w / activeView.w
+      var inv = 1 / scale
+      function clampView(v) {
+        var w = clampNum(v.w, VA_VIEW.w / 20, VA_VIEW.w)
+        var h = w * (VA_VIEW.h / VA_VIEW.w)
+        if (w >= VA_VIEW.w * 0.995) return null
+        return {
+          x: clampNum(v.x, VA_VIEW.x, VA_VIEW.x + VA_VIEW.w - w),
+          y: clampNum(v.y, VA_VIEW.y, VA_VIEW.y + VA_VIEW.h - h),
+          w: w, h: h,
+        }
+      }
+      useWheelZoom(svgRef, true, function (e) {
+        if (!e || !svgRef.current || !svgRef.current.getBoundingClientRect) return
+        var rect = svgRef.current.getBoundingClientRect()
+        if (!(rect.width > 0 && rect.height > 0)) return
+        e.preventDefault()
+        var u = clampNum((e.clientX - rect.left) / rect.width, 0, 1)
+        var v = clampNum((e.clientY - rect.top) / rect.height, 0, 1)
+        var factor = e.deltaY < 0 ? 0.8 : 1 / 0.8
+        setHovered(null)
+        setZoomView(function (prev) {
+          var base = prev || VA_VIEW
+          var nw = base.w * factor, nh = nw * (VA_VIEW.h / VA_VIEW.w)
+          var ax = base.x + u * base.w, ay = base.y + v * base.h
+          return clampView({ x: ax - u * nw, y: ay - v * nh, w: nw, h: nh })
+        })
+      })
+      function onPointerDown(e) {
+        if (!zoomView || e.button !== 0 || !svgRef.current) return
+        dragRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY, view: zoomView, moved: false }
+      }
+      function onPointerMove(e) {
+        var d = dragRef.current
+        if (!d || d.id !== e.pointerId || !svgRef.current) return
+        var dx = e.clientX - d.x, dy = e.clientY - d.y
+        if (!d.moved && Math.abs(dx) + Math.abs(dy) > 4) {
+          d.moved = true
+          setDragging(true)
+          setHovered(null)
+          if (svgRef.current.setPointerCapture) svgRef.current.setPointerCapture(e.pointerId)
+        }
+        if (!d.moved) return
+        var rect = svgRef.current.getBoundingClientRect()
+        if (!(rect.width > 0 && rect.height > 0)) return
+        setZoomView(clampView({
+          x: d.view.x - dx / rect.width * d.view.w,
+          y: d.view.y - dy / rect.height * d.view.h,
+          w: d.view.w, h: d.view.h,
+        }))
+      }
+      function onPointerUp(e) {
+        var d = dragRef.current
+        if (!d || d.id !== e.pointerId) return
+        dragRef.current = null
+        if (d.moved) { skipClickRef.current = true; setDragging(false) }
+      }
+      function selectPoint(item) {
+        if (skipClickRef.current) { skipClickRef.current = false; return }
+        if (props.onSelect) props.onSelect(item)
+      }
       var label = n
         ? '最近 24 小时心境轨迹，共 ' + n + ' 个点，从 V ' + signedVa(pts[0].v) + ' A ' + signedVa(pts[0].a) + ' 移到 V ' + signedVa(cur.v) + ' A ' + signedVa(cur.a)
         : '最近 24 小时还没有心境轨迹'
       var kids = [
-        h('rect', { key: 'frame', x: -1, y: -1, width: 2, height: 2, rx: .04, className: 'dw-va-frame' }),
-        h('line', { key: 'ax', x1: -1, y1: 0, x2: 1, y2: 0, className: 'dw-va-axis' }),
-        h('line', { key: 'ay', x1: 0, y1: -1, x2: 0, y2: 1, className: 'dw-va-axis' }),
+        h('rect', { key: 'frame', x: -1, y: -1, width: 2, height: 2, rx: .04, className: 'dw-va-frame', strokeWidth: .006 * inv }),
+        h('line', { key: 'ax', x1: -1, y1: 0, x2: 1, y2: 0, className: 'dw-va-axis', strokeWidth: .005 * inv }),
+        h('line', { key: 'ay', x1: 0, y1: -1, x2: 0, y2: 1, className: 'dw-va-axis', strokeWidth: .005 * inv }),
       ]
-      VA_QUADRANTS.forEach(function (q, i) { kids.push(h('text', { key: 'q' + i, x: q[1], y: q[2], textAnchor: q[3], className: 'dw-va-quad' }, q[0])) })
+      VA_QUADRANTS.forEach(function (q, i) { kids.push(h('text', { key: 'q' + i, x: q[1], y: q[2], textAnchor: q[3], className: 'dw-va-quad', style: { fontSize: (.065 * inv).toFixed(4) + 'px' } }, q[0])) })
       for (var i = 1; i < n; i++) {
-        kids.push(h('line', { key: 's' + i, x1: pts[i - 1].v, y1: -pts[i - 1].a, x2: pts[i].v, y2: -pts[i].a, className: 'dw-va-path', strokeOpacity: (.14 + .76 * i / (n - 1)).toFixed(3) }))
+        kids.push(h('line', { key: 's' + i, x1: pts[i - 1].v, y1: -pts[i - 1].a, x2: pts[i].v, y2: -pts[i].a, className: 'dw-va-path', strokeWidth: .011 * inv, strokeOpacity: (.14 + .76 * i / (n - 1)).toFixed(3) }))
       }
-      var seen = {}
+      var seen = {}, selKey = props.selectedKey || ''
       pts.forEach(function (p, i) {
-        var kind = p.k && TRAIL_KINDS[p.k]
-        if (!kind) return
+        var kind = TRAIL_KINDS[p.k]
         seen[p.k] = true
-        var title = local(p.t, zone) + ' ' + trailKindLabel(p.k) + ' · V ' + signedVa(p.v) + ' A ' + signedVa(p.a) + ' · V+A ' + signedVa(p.v + p.a)
+        var item = { t: p.t, v: p.v, a: p.a, k: p.k, isNow: false }
+        var isSel = selKey && trailItemKey(item) === selKey
+        if (isSel) kids.push(h('circle', { key: 'sel' + i, cx: p.v, cy: -p.a, r: .038 * inv, className: 'dw-va-event-sel', strokeWidth: .012 * inv }))
         kids.push(h('circle', {
-          key: 'e' + i, cx: p.v, cy: -p.a, r: .022, fill: kind[1], fillOpacity: .86, className: 'dw-va-event', tabIndex: 0,
-          onMouseEnter: function () { setHovered({ t: p.t, v: p.v, a: p.a, k: p.k }) },
+          key: 'e' + i, cx: p.v, cy: -p.a, r: .022 * inv, fill: kind[1], fillOpacity: .86, strokeWidth: .006 * inv, className: 'dw-va-event', tabIndex: 0,
+          onMouseEnter: function () { if (!dragRef.current || !dragRef.current.moved) setHovered(item) },
           onMouseLeave: function () { setHovered(null) },
-          onFocus: function () { setHovered({ t: p.t, v: p.v, a: p.a, k: p.k }) },
+          onFocus: function () { setHovered(item) },
           onBlur: function () { setHovered(null) },
-        }, h('title', null, title)))
+          onClick: function () { selectPoint(item) },
+          onKeyDown: function (e) { pickOnKey(e, function () { selectPoint(item) }) },
+        }, h('title', null, trailTitle(item, zone))))
       })
-      // Keyed by the newest stored point so the outer reticle pulse stays distinct without resetting on every poll.
       if (cur) {
         var cx = cur.v, cy = -cur.a
         var flipX = cx > .52
-        var nowY = cy < -.72 ? cy + .095 : cy > .72 ? cy - .072 : cy + .022
-        var nowTitle = '此刻' + (cur.t ? '（' + local(cur.t, zone) + '）' : '') + ' · V ' + signedVa(cur.v) + ' A ' + signedVa(cur.a) + ' · V+A ' + signedVa(cur.v + cur.a)
+        var nowY = cy < -.72 ? cy + .095 * inv : cy > .72 ? cy - .072 * inv : cy + .022 * inv
+        var nowItem = Object.assign({ t: cur.t, v: cur.v, a: cur.a, isNow: true }, nowEventKey ? { k: nowEventKey } : {})
         kids.push(h('g', { key: 'now-' + (n ? pts[n - 1].t : cur.t) },
-          h('line', { x1: cx, y1: -1, x2: cx, y2: 1, className: 'dw-va-guide' }),
-          h('line', { x1: -1, y1: cy, x2: 1, y2: cy, className: 'dw-va-guide' }),
-          h('circle', { cx: cx, cy: cy, r: .056, className: 'dw-va-now-halo' }),
+          h('line', { x1: cx, y1: -1, x2: cx, y2: 1, className: 'dw-va-guide', strokeWidth: .005 * inv }),
+          h('line', { x1: -1, y1: cy, x2: 1, y2: cy, className: 'dw-va-guide', strokeWidth: .005 * inv }),
+          h('circle', { cx: cx, cy: cy, r: .056 * inv, className: 'dw-va-now-halo', strokeWidth: .009 * inv }),
           h('circle', {
-            cx: cx, cy: cy, r: .044, className: 'dw-va-now-ring', tabIndex: 0,
-            onMouseEnter: function () { setHovered({ t: cur.t, v: cur.v, a: cur.a, isNow: true }) },
+            cx: cx, cy: cy, r: .044 * inv, className: 'dw-va-now-ring', strokeWidth: .011 * inv, tabIndex: 0,
+            onMouseEnter: function () { if (!dragRef.current || !dragRef.current.moved) setHovered(nowItem) },
             onMouseLeave: function () { setHovered(null) },
-            onFocus: function () { setHovered({ t: cur.t, v: cur.v, a: cur.a, isNow: true }) },
+            onFocus: function () { setHovered(nowItem) },
             onBlur: function () { setHovered(null) },
-          }, h('title', null, nowTitle)),
-          h('circle', { cx: cx, cy: cy, r: .019, className: 'dw-va-now-core' }),
+            onClick: function () { selectPoint(nowItem) },
+            onKeyDown: function (e) { pickOnKey(e, function () { selectPoint(nowItem) }) },
+          }, h('title', null, trailTitle(nowItem, zone))),
+          h('circle', { cx: cx, cy: cy, r: .019 * inv, className: 'dw-va-now-core' }),
           h('text', {
-            x: flipX ? cx - .068 : cx + .068,
+            x: flipX ? cx - .068 * inv : cx + .068 * inv,
             y: nowY,
             textAnchor: flipX ? 'end' : 'start',
             className: 'dw-va-now-label',
+            style: { fontSize: (.068 * inv).toFixed(4) + 'px', strokeWidth: (.022 * inv).toFixed(4) },
           }, '此刻')))
       }
       var tip = null
       if (hovered) {
-        var leftPct = (hovered.v - VA_VIEW.x) / VA_VIEW.w * 100
-        var topPct = (-hovered.a - VA_VIEW.y) / VA_VIEW.h * 100
-        tip = trailTip(hovered, zone, leftPct, topPct)
+        var leftPct = (hovered.v - activeView.x) / activeView.w * 100
+        var topPct = (-hovered.a - activeView.y) / activeView.h * 100
+        if (leftPct >= 0 && leftPct <= 100 && topPct >= 0 && topPct <= 100) tip = trailTip(hovered, zone, leftPct, topPct)
       }
       var legend = Object.keys(TRAIL_KINDS).filter(function (k) { return seen[k] }).map(function (k) {
         return h('span', { key: k }, h('i', { style: { background: TRAIL_KINDS[k][1] } }), TRAIL_KINDS[k][0])
       })
       return h('div', { className: 'dw-va-col dw-va-col-plot' },
-        h('div', { className: 'dw-va-subhead' }, 'V - A 坐标平面'),
+        h('div', { className: 'dw-va-subhead-row' },
+          h('div', { className: 'dw-va-subhead' }, 'V - A 坐标平面'),
+          trailZoomBar(scale, function () { setZoomView(null) })),
         h('div', { className: 'dw-va-wrap' },
-          h('svg', { viewBox: VA_VIEW.x + ' ' + VA_VIEW.y + ' ' + VA_VIEW.w + ' ' + VA_VIEW.h, role: 'img', 'aria-label': label, className: 'dw-va-plot' }, kids),
+          h('svg', {
+            ref: svgRef,
+            viewBox: activeView.x.toFixed(4) + ' ' + activeView.y.toFixed(4) + ' ' + activeView.w.toFixed(4) + ' ' + activeView.h.toFixed(4),
+            role: 'img', 'aria-label': label,
+            className: 'dw-va-plot' + (zoomView ? ' zoomed' : '') + (dragging ? ' dragging' : ''),
+            onPointerDown: onPointerDown, onPointerMove: onPointerMove, onPointerUp: onPointerUp, onPointerCancel: onPointerUp,
+            onDoubleClick: function () { setZoomView(null) },
+          }, kids),
           tip),
         h('div', { className: 'dw-va-legend' },
           legend,
           cur ? h('span', { key: 'now-swatch' }, h('i', { className: 'dw-va-swatch-now' }), '此刻') : null,
           h('span', { key: 'axes' }, '横轴效价 V，纵轴唤醒度 A；越早的路线越淡')))
     }
-    /** V + A 时间折线图：x 轴为时间，y 轴为 V+A；按来源类型着色，悬停显示具体时间与 VA 值。 */
+    /** V + A 时间折线图：仅绘制真实事件点与此刻；支持点击看内心 OS、滚轮缩放时间轴与拖动平移。 */
     function TrailSumChart(props) {
       var zone = props.zone
       var hoverState = useState(null), hovered = hoverState[0], setHovered = hoverState[1]
+      var zoomState = useState(null), zoom = zoomState[0], setZoom = zoomState[1]
+      var dragState = useState(false), dragging = dragState[0], setDragging = dragState[1]
+      var clipId = useState(function () { return 'dw-va-clip-' + Math.random().toString(36).slice(2, 9) })[0]
+      var svgRef = useRef(null), dragRef = useRef(null), skipClickRef = useRef(false)
       var raw = list(props.points).filter(function (p) {
-        return p && Number.isFinite(p.v) && Number.isFinite(p.a) && Number.isFinite(Date.parse(p.t))
+        return isTrailEventPoint(p) && Number.isFinite(Date.parse(p.t))
       }).map(function (p) {
         return { t: p.t, ms: Date.parse(p.t), v: p.v, a: p.a, k: p.k, sum: p.v + p.a, isNow: false }
       }).sort(function (a, b) { return a.ms - b.ms })
@@ -1032,22 +1335,88 @@ function worldConsole(react, worldId, createExtension) {
       }
       var W = 440, H = 310, padL = 46, padR = 22, padT = 24, padB = 34
       var plotW = W - padL - padR, plotH = H - padT - padB
+      var minT = raw.length ? raw[0].ms : 0, maxT = raw.length ? raw[raw.length - 1].ms : 0
+      if (raw.length && maxT <= minT) { minT -= 30 * 60000; maxT += 30 * 60000 }
+      var fullSpan = maxT - minT
+      var minSpan = Math.max(10000, fullSpan / 120)
+      function clampRange(nextMin, nextSpan) {
+        if (!(fullSpan > 0)) return null
+        var span = clampNum(nextSpan, Math.min(minSpan, fullSpan), fullSpan)
+        if (span >= fullSpan * 0.995) return null
+        var lo = clampNum(nextMin, minT, maxT - span)
+        return { minT: lo, maxT: lo + span }
+      }
+      var activeRange = zoom && fullSpan > 0 ? clampRange(zoom.minT, zoom.maxT - zoom.minT) : null
+      var viewMinT = activeRange ? activeRange.minT : minT
+      var viewMaxT = activeRange ? activeRange.maxT : maxT
+      var viewSpan = viewMaxT - viewMinT
+      var scale = activeRange && viewSpan > 0 ? fullSpan / viewSpan : 1
+      useWheelZoom(svgRef, raw.length > 0, function (e) {
+        if (!e || !(fullSpan > 0) || !svgRef.current || !svgRef.current.getBoundingClientRect) return
+        var rect = svgRef.current.getBoundingClientRect()
+        if (!(rect.width > 0)) return
+        e.preventDefault()
+        var svgX = (e.clientX - rect.left) / rect.width * W
+        var u = clampNum((svgX - padL) / plotW, 0, 1)
+        var factor = e.deltaY < 0 ? 0.78 : 1 / 0.78
+        setHovered(null)
+        setZoom(function (prev) {
+          var base = prev ? clampRange(prev.minT, prev.maxT - prev.minT) : null
+          var curMin = base ? base.minT : minT
+          var curSpan = base ? base.maxT - base.minT : fullSpan
+          var anchor = curMin + u * curSpan
+          var nextSpan = curSpan * factor
+          return clampRange(anchor - u * nextSpan, nextSpan)
+        })
+      })
+      function onPointerDown(e) {
+        if (!activeRange || e.button !== 0 || !svgRef.current) return
+        dragRef.current = { id: e.pointerId, x: e.clientX, startMinT: activeRange.minT, startSpan: viewSpan, moved: false }
+      }
+      function onPointerMove(e) {
+        var d = dragRef.current
+        if (!d || d.id !== e.pointerId || !svgRef.current) return
+        var dx = e.clientX - d.x
+        if (!d.moved && Math.abs(dx) > 4) {
+          d.moved = true
+          setDragging(true)
+          setHovered(null)
+          if (svgRef.current.setPointerCapture) svgRef.current.setPointerCapture(e.pointerId)
+        }
+        if (!d.moved) return
+        var rect = svgRef.current.getBoundingClientRect()
+        if (!(rect.width > 0)) return
+        var plotPx = rect.width * (plotW / W)
+        if (!(plotPx > 0)) return
+        setZoom(clampRange(d.startMinT - dx / plotPx * d.startSpan, d.startSpan))
+      }
+      function onPointerUp(e) {
+        var d = dragRef.current
+        if (!d || d.id !== e.pointerId) return
+        dragRef.current = null
+        if (d.moved) { skipClickRef.current = true; setDragging(false) }
+      }
+      function selectPoint(item) {
+        if (skipClickRef.current) { skipClickRef.current = false; return }
+        if (props.onSelect) props.onSelect(item)
+      }
       if (!raw.length) {
         return h('div', { className: 'dw-va-col' },
-          h('div', { className: 'dw-va-subhead' }, 'V + A 变化折线 · 时间轴'),
+          h('div', { className: 'dw-va-subhead-row' }, h('div', { className: 'dw-va-subhead' }, 'V + A 变化折线 · 时间轴')),
           h('div', { className: 'dw-muted' }, '暂无可绘制的心境时间点。'))
       }
-      var minT = raw[0].ms, maxT = raw[raw.length - 1].ms
-      if (maxT <= minT) { minT -= 30 * 60000; maxT += 30 * 60000 }
       var absMax = 0.5
       raw.forEach(function (p) { if (Math.abs(p.sum) > absMax) absMax = Math.abs(p.sum) })
       var maxY = Math.max(0.5, Math.ceil(absMax * 2) / 2)
-      var sx = function (ms) { return padL + (ms - minT) / (maxT - minT) * plotW }
+      var sx = function (ms) { return padL + (ms - viewMinT) / viewSpan * plotW }
       var sy = function (val) { return padT + (maxY - val) / (2 * maxY) * plotH }
       var poly = raw.map(function (p) { return sx(p.ms).toFixed(1) + ',' + sy(p.sum).toFixed(1) }).join(' ')
       var yTicks = [maxY, maxY / 2, 0, -maxY / 2, -maxY]
-      var xCount = maxT - minT > 10 * 60000 ? 4 : 2
-      var kids = []
+      var xCount = viewSpan > 10 * 60000 ? 4 : 2
+      var showSec = viewSpan < 5 * 60000
+      var kids = [
+        h('defs', { key: 'defs' }, h('clipPath', { id: clipId }, h('rect', { x: padL - 10, y: padT - 12, width: plotW + 20, height: plotH + 24 }))),
+      ]
       yTicks.forEach(function (val, i) {
         var y = sy(val)
         kids.push(h('line', { key: 'gy' + i, x1: padL, y1: y, x2: W - padR, y2: y, className: val === 0 ? 'dw-va-zero' : 'dw-va-grid' }))
@@ -1056,25 +1425,29 @@ function worldConsole(react, worldId, createExtension) {
         }
       })
       for (var xi = 0; xi <= xCount; xi++) {
-        var tMs = minT + (maxT - minT) * (xi / xCount)
+        var tMs = viewMinT + viewSpan * (xi / xCount)
         var x = sx(tMs)
         kids.push(h('text', {
           key: 'tx' + xi, x: x, y: H - 8,
           textAnchor: xi === 0 ? 'start' : xi === xCount ? 'end' : 'middle',
           className: 'dw-va-tick',
-        }, clock(new Date(tMs).toISOString(), zone)))
+        }, clockTick(tMs, zone, showSec)))
       }
-      if (raw.length > 1) kids.push(h('polyline', { key: 'series', points: poly, className: 'dw-va-series' }))
-      var seen = {}
+      var seriesKids = []
+      if (raw.length > 1) seriesKids.push(h('polyline', { key: 'series', points: poly, className: 'dw-va-series' }))
+      var seen = {}, selKey = props.selectedKey || ''
       raw.forEach(function (p, i) {
-        var px = sx(p.ms), py = sy(p.sum)
         var info = p.k && TRAIL_KINDS[p.k]
-        if (p.k && info) seen[p.k] = true
-        var title = (p.isNow ? '此刻 · ' : '') + local(p.t, zone) + ' ' + trailKindLabel(p.k) + ' · V ' + signedVa(p.v) + ' A ' + signedVa(p.a) + ' · V+A ' + signedVa(p.sum)
+        if (info) seen[p.k] = true
+        if (p.ms < viewMinT || p.ms > viewMaxT) return
+        var px = sx(p.ms), py = sy(p.sum)
+        var item = Object.assign({ t: p.t, v: p.v, a: p.a, isNow: p.isNow }, p.k ? { k: p.k } : {})
+        var isSel = selKey && trailItemKey(item) === selKey
+        if (isSel) seriesKids.push(h('circle', { key: 'sel' + i, cx: px, cy: py, r: p.isNow ? 8.5 : 7.4, className: 'dw-va-line-sel' }))
         if (p.isNow) {
-          kids.push(h('circle', { key: 'nd' + i, cx: px, cy: py, r: 5.5, className: 'dw-va-line-now-ring' }))
-          kids.push(h('circle', { key: 'nc' + i, cx: px, cy: py, r: 2.3, className: 'dw-va-line-now-core' }))
-          kids.push(h('text', {
+          seriesKids.push(h('circle', { key: 'nd' + i, cx: px, cy: py, r: 5.5, className: 'dw-va-line-now-ring' }))
+          seriesKids.push(h('circle', { key: 'nc' + i, cx: px, cy: py, r: 2.3, className: 'dw-va-line-now-core' }))
+          seriesKids.push(h('text', {
             key: 'nl' + i,
             x: px > W - 56 ? px - 9 : px + 9,
             y: py < padT + 14 ? py + 14 : py > H - padB - 14 ? py - 10 : py + 4,
@@ -1082,55 +1455,101 @@ function worldConsole(react, worldId, createExtension) {
             className: 'dw-va-line-now-label',
           }, '此刻'))
         } else {
-          kids.push(h('circle', {
-            key: 'pt' + i, cx: px, cy: py, r: info ? 4.4 : 2.7,
-            fill: info ? info[1] : 'var(--gold)', fillOpacity: info ? .95 : .55,
+          seriesKids.push(h('circle', {
+            key: 'pt' + i, cx: px, cy: py, r: 4.4,
+            fill: info[1], fillOpacity: .95,
             className: 'dw-va-line-dot',
           }))
         }
-        kids.push(h('circle', {
+        seriesKids.push(h('circle', {
           key: 'hit' + i, cx: px, cy: py, r: 10, className: 'dw-va-hit', tabIndex: 0,
-          onMouseEnter: function () { setHovered(Object.assign({}, p, { x: px, y: py })) },
+          onMouseEnter: function () { if (!dragRef.current || !dragRef.current.moved) setHovered(Object.assign({}, item, { x: px, y: py })) },
           onMouseLeave: function () { setHovered(null) },
-          onFocus: function () { setHovered(Object.assign({}, p, { x: px, y: py })) },
+          onFocus: function () { setHovered(Object.assign({}, item, { x: px, y: py })) },
           onBlur: function () { setHovered(null) },
-        }, h('title', null, title)))
+          onClick: function () { selectPoint(item) },
+          onKeyDown: function (e) { pickOnKey(e, function () { selectPoint(item) }) },
+        }, h('title', null, trailTitle(item, zone))))
       })
+      kids.push(h('g', { key: 'plot', clipPath: 'url(#' + clipId + ')' }, seriesKids))
       var tip = hovered ? trailTip(hovered, zone, hovered.x / W * 100, hovered.y / H * 100) : null
       var label = '最近 24 小时 V+A 时间折线图，共 ' + raw.length + ' 个点，纵轴范围 ' + signedVa(-maxY) + ' 到 ' + signedVa(maxY)
       var legendKeys = ['reflection', 'followup', 'expression', 'recall', 'alarm', 'chat', 'group'].filter(function (k) {
         return k === 'reflection' || k === 'expression' || k === 'alarm' || k === 'chat' || seen[k]
       })
       return h('div', { className: 'dw-va-col' },
-        h('div', { className: 'dw-va-subhead' }, 'V + A 变化折线 · 时间轴'),
+        h('div', { className: 'dw-va-subhead-row' },
+          h('div', { className: 'dw-va-subhead' }, 'V + A 变化折线 · 时间轴'),
+          trailZoomBar(scale, function () { setZoom(null) })),
         h('div', { className: 'dw-va-line-wrap' },
-          h('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': label, className: 'dw-va-line-svg' }, kids),
+          h('svg', {
+            ref: svgRef,
+            viewBox: '0 0 ' + W + ' ' + H,
+            role: 'img', 'aria-label': label,
+            className: 'dw-va-line-svg' + (activeRange ? ' zoomed' : '') + (dragging ? ' dragging' : ''),
+            onPointerDown: onPointerDown, onPointerMove: onPointerMove, onPointerUp: onPointerUp, onPointerCancel: onPointerUp,
+            onDoubleClick: function () { setZoom(null) },
+          }, kids),
           tip),
         h('div', { className: 'dw-va-legend' },
           legendKeys.map(function (k) {
             return h('span', { key: k }, h('i', { style: { background: TRAIL_KINDS[k][1] } }), TRAIL_KINDS[k][0] + (TRAIL_KINDS[k][2] && TRAIL_KINDS[k][2] !== TRAIL_KINDS[k][0] ? '（' + TRAIL_KINDS[k][2] + '）' : ''))
           }),
           h('span', { key: 'now-swatch' }, h('i', { className: 'dw-va-swatch-now' }), '此刻'),
-          h('span', { key: 'sum-note' }, '纵轴为 V+A（效价+唤醒度），悬停圆点查看具体 VA')))
+          h('span', { key: 'sum-note' }, '纵轴为 V+A（效价+唤醒度），点击看内心 OS，滚轮缩放')))
     }
-    /** 轨迹不在快照里：每次快照带来新的此刻，再单独拉一次。 */
+    /** 轨迹不在快照里：每次快照带来新的此刻，再单独拉一次；点击事件点再按需拉取内心 OS。 */
     function MoodTrail(props) {
       var cfc = props.cfc, state = cfc.state
       var pointsState = useState([]), points = pointsState[0], setPoints = pointsState[1]
       var errState = useState(''), err = errState[0], setErr = errState[1]
+      var selState = useState(null), selected = selState[0], setSelected = selState[1]
+      var voiceState = useState({ loading: false, text: null, error: '' }), voice = voiceState[0], setVoice = voiceState[1]
       useEffect(function () {
-        if (!cfc.running) { setPoints([]); setErr(''); return }
+        if (!cfc.running) { setPoints([]); setErr(''); setSelected(null); setVoice({ loading: false, text: null, error: '' }); return }
         var live = true
         api('cfc/trail').then(function (r) { if (live) { setPoints(list(r && r.points)); setErr('') } }, function (e) { if (live) setErr('读取失败：' + (e.message || e)) })
         return function () { live = false }
       }, [cfc.running, state && state.ts])
+      var selKey = trailItemKey(selected)
+      useEffect(function () {
+        if (!cfc.running || !selected) { setVoice({ loading: false, text: null, error: '' }); return }
+        if (!selected.k) { setVoice({ loading: false, text: null, error: '' }); return }
+        var live = true
+        setVoice({ loading: true, text: null, error: '' })
+        api('cfc/voice?t=' + encodeURIComponent(selected.t) + '&k=' + encodeURIComponent(selected.k)).then(function (r) {
+          if (live) setVoice({ loading: false, text: r && typeof r.innerVoice === 'string' ? r.innerVoice : null, error: '' })
+        }, function (e) {
+          if (live) setVoice({ loading: false, text: null, error: '读取失败：' + (e.message || e) })
+        })
+        return function () { live = false }
+      }, [cfc.running, selKey])
+      function handleSelect(item) {
+        setSelected(function (prev) { return trailItemKey(prev) === trailItemKey(item) ? null : item })
+      }
+      var selInfo = selected && selected.k && TRAIL_KINDS[selected.k]
+      var selColor = selected && selected.isNow ? 'var(--ink)' : selInfo ? selInfo[1] : 'var(--gold)'
+      var voicePanel = selected ? h('div', { className: 'dw-va-voice-box', role: 'region', 'aria-label': '选中点的内心 OS' },
+        h('div', { className: 'dw-va-voice-head' },
+          h('i', { style: { background: selColor } }),
+          h('b', null, selected.isNow ? (selected.k ? '此刻 · ' + trailKindLabel(selected.k) : '此刻') : trailKindLabel(selected.k)),
+          selected.t ? h('span', null, local(selected.t, props.zone)) : null,
+          h('span', null, trailVaText(selected.v, selected.a)),
+          h('button', { type: 'button', className: 'dw-va-mini-btn', onClick: function () { setSelected(null) } }, '关闭')),
+        voice.loading ? h('div', { className: 'dw-va-voice-text dw-muted' }, '读取内心 OS…')
+          : voice.error ? h('div', { className: 'dw-va-voice-text dw-bad' }, voice.error)
+          : voice.text ? h('div', { className: 'dw-va-voice-text' }, voice.text)
+          : !selected.k ? h('div', { className: 'dw-va-voice-text dw-muted' }, '此刻是当前心境状态，尚未对应新的内心 OS 事件。')
+          : h('div', { className: 'dw-va-voice-text dw-muted' }, '这条记录没有保存内心 OS（可能关闭了诊断日志，或已超出最近 1 MB 日志范围）。'))
+        : h('div', { className: 'dw-va-hint' }, '点击图上的任意事件点，在此查看当时完整内心 OS；图上可用滚轮缩放，放大后可拖动平移。')
       var now = state && Number.isFinite(state.valence) && Number.isFinite(state.arousal) ? { t: state.ts, v: state.valence, a: state.arousal } : null
       return h(Card, { title: '心境轨迹 · 最近 24 小时' },
         cfc.running
           ? h('div', { className: 'dw-va-container' },
+              voicePanel,
               h('div', { className: 'dw-va-charts' },
-                h(TrailSumChart, { points: points, zone: props.zone, now: now }),
-                h(TrailPlot, { points: points, zone: props.zone, now: now })))
+                h(TrailSumChart, { points: points, zone: props.zone, now: now, selectedKey: selKey, onSelect: handleSelect }),
+                h(TrailPlot, { points: points, zone: props.zone, now: now, selectedKey: selKey, onSelect: handleSelect })))
           : h('div', { className: 'dw-muted' }, 'VA-CfC 运行后，这里会画出她最近 24 小时的心境移动路线。'),
         h(Status, { msg: err }))
     }
@@ -1695,6 +2114,9 @@ function worldConsole(react, worldId, createExtension) {
     function Overview(props) {
       var snap = props.snap, zone = snap.timeZone, life = snap.life, alarm = life && life.alarm, mem = snap.memory
       var welcome = !snap.running && !life
+      var hasMemoryToggle = Boolean(mem && typeof mem.enabled === 'boolean')
+      var hasContinuity = typeof snap.continuityCompaction === 'boolean'
+      var hasHomeCard = Boolean(life || hasMemoryToggle || snap.workspace || typeof snap.compactAfterReview === 'boolean' || hasContinuity)
       return h('div', { className: 'dw-pane' },
         h(TelemetryNotice, { telemetry: snap.telemetry, refresh: props.refresh }),
         h(UpdateNotice, { update: snap.update }),
@@ -1705,28 +2127,26 @@ function worldConsole(react, worldId, createExtension) {
             h('li', null, '在「人设」里写我的名字、性格和你对我的愿景'),
             h('li', null, '需要的话，在「人设 → 补充」里写你想让我长期记住的约定'),
             h('li', null, '按「开始」建好我的房间和家，再叫醒我')))) : null,
-        life ? h('div', { className: 'dw-grid' },
-          h(Card, { title: '此刻', delay: 0 },
+        life || hasHomeCard ? h('div', { className: 'dw-grid' },
+          life ? h(Card, { title: '此刻', delay: 0 },
             h('div', { className: 'dw-big' }, statusLabel[life.status] || life.status),
             alarm ? h('div', { style: { marginTop: 8 } }, h('span', { className: 'dw-muted' }, (sourceLabel[alarm.source] || '闹钟') + ' · '), local(alarm.at, zone), h('span', { className: 'dw-muted' }, '（还有 ' + remaining(alarm.at) + '）')) : h('div', { className: 'dw-muted' }, '没有待定的闹钟'),
-            alarm && alarm.note ? h('blockquote', { className: 'dw-quote' }, alarm.note) : null),
-          h(Card, { title: '家', delay: 60 }, KV([
-            ['会话', String(life.homeSessionId || '还没有家').replace(/^session-/, '').slice(0, 8)],
-            ['下次回顾', life.review ? local(life.review.at, zone) : '—'],
-            ['今日安排', life.dayPlan ? (life.dayPlan.items.length ? h('div', { className: 'dw-trail' }, life.dayPlan.items.map(function (item) {
-              return h('div', { key: item.at, style: { opacity: item.status === 'delivered' || item.status === 'skipped' ? 0.55 : 1 } },
-                h('span', { className: 'dw-muted' }, local(item.at, zone) + ' · '),
-                item.note, item.label ? '（' + item.label + '）' : '')
-            })) : h('span', { className: 'dw-muted' }, '今天没有预定安排')) : '—'],
-          ]))) : null,
+            alarm && alarm.note ? h('blockquote', { className: 'dw-quote' }, alarm.note) : null) : null,
+          hasHomeCard ? h(Card, { title: '家', delay: 60 },
+            life ? KV([
+              ['会话', String(life.homeSessionId || '还没有家').replace(/^session-/, '').slice(0, 8)],
+              ['下次回顾', life.review ? local(life.review.at, zone) : '—'],
+            ]) : null,
+            hasMemoryToggle ? h(MemorySwitch, { on: mem.enabled, onSaved: props.refresh, first: !life }) : null,
+            snap.workspace ? h(WorkspacePermission, { workspace: snap.workspace, onSaved: props.refresh, embedded: true, first: !life && !hasMemoryToggle }) : null,
+            typeof snap.compactAfterReview === 'boolean' ? h(CompactAfterReview, { on: snap.compactAfterReview, onSaved: props.refresh, embedded: true, first: !life && !hasMemoryToggle && !snap.workspace }) : null,
+            hasContinuity ? h(ContinuityCompaction, { on: snap.continuityCompaction, homeCompaction: snap.homeCompaction, onSaved: props.refresh, first: !life && !hasMemoryToggle && !snap.workspace && typeof snap.compactAfterReview !== 'boolean' }) : null) : null) : null,
         h('div', { className: 'dw-grid' },
           snap.models ? h(ModelSettings, { models: snap.models, cfc: snap.cfc, onSaved: props.refresh }) : null,
           h(Health, { faults: snap.health, listen: snap.modules && snap.modules.listen, cfc: snap.cfc, running: snap.running, onSaved: props.refresh }),
           h(Budget, { budget: snap.budget, zone: zone, onSaved: props.refresh }),
           h(Memory, { mem: mem, onSaved: props.refresh }),
           h(SessionPreset, { info: snap.compactionPreset, turnPrompt: snap.turnPrompt, autoRecall: mem && mem.autoRecall, recallTriggers: mem && mem.recallTriggers, refresh: props.refresh }),
-          snap.workspace ? h(WorkspacePermission, { workspace: snap.workspace, onSaved: props.refresh }) : null,
-          typeof snap.compactAfterReview === 'boolean' ? h(CompactAfterReview, { on: snap.compactAfterReview, onSaved: props.refresh }) : null,
           snap.schedule ? h(Schedule, { schedule: snap.schedule, onSaved: props.refresh }) : null,
           ext && ext.overviewCards ? ext.overviewCards(snap, props) : null,
           snap.telemetry ? h(TelemetryCard, { telemetry: snap.telemetry, refresh: props.refresh }) : null))
@@ -1890,6 +2310,9 @@ function worldConsole(react, worldId, createExtension) {
       var newNameState = useState(''), newName = newNameState[0], setNewName = newNameState[1]
       var addMsgState = useState(''), addMsg = addMsgState[0], setAddMsg = addMsgState[1]
       var addBusyState = useState(false), addBusy = addBusyState[0], setAddBusy = addBusyState[1]
+      var deletingState = useState(false), deleting = deletingState[0], setDeleting = deletingState[1]
+      var delMsgState = useState(''), delMsg = delMsgState[0], setDelMsg = delMsgState[1]
+      var delBusyState = useState(false), delBusy = delBusyState[0], setDelBusy = delBusyState[1]
       var worldOptions = list(props.worlds).length ? props.worlds : (snap.worldId ? [snap.worldId] : [])
       /** 新增的世界写进 profile 配置；宿主启动时才读配置，所以要重启 DSH 后才出现。 */
       function add() {
@@ -1899,6 +2322,13 @@ function worldConsole(react, worldId, createExtension) {
           setAddBusy(false); setNewId(''); setNewName('')
           setAddMsg('已添加「' + added.worldId + '」。重启 DSH 后在「新增世界」旁选它，再按「开始」。')
         }, function (e) { setAddBusy(false); setAddMsg('添加失败：' + (e.message || e)) })
+      }
+      function removeCurrent() {
+        setDelBusy(true); setDelMsg('')
+        removeWorld(snap.worldId).then(function (removed) {
+          setDelBusy(false)
+          setDelMsg('已从配置移除「' + removed.worldId + '」。重启 DSH 后生效（磁盘上的存档文件已保留）。')
+        }, function (e) { setDelBusy(false); setDelMsg('删除失败：' + (e.message || e)) })
       }
       function power() {
         if (running && !window.confirm('停止后，我不会再被叫醒，记忆块、人设和世界提示词都会撤下，这段时间的对话也不记。要停止吗？')) return
@@ -1928,14 +2358,21 @@ function worldConsole(react, worldId, createExtension) {
                 if (typeof props.onSelectWorld === 'function' && next && next !== snap.worldId) props.onSelectWorld(next)
               },
             }, worldOptions.map(function (id) { return h('option', { key: id, value: id }, id) })) : null,
-            h('button', { className: 'dw-ghost' + (adding ? ' on' : ''), onClick: function () { setAdding(!adding); setAddMsg('') } }, '＋ 新增世界'),
+            h('button', { className: 'dw-ghost' + (adding ? ' on' : ''), onClick: function () { setAdding(!adding); setDeleting(false); setAddMsg('') } }, '＋ 新增世界'),
+            h('button', { type: 'button', className: 'dw-ghost dw-danger' + (deleting ? ' on' : ''), disabled: worldOptions.length <= 1, title: worldOptions.length <= 1 ? '至少保留一个世界' : '从配置移除当前世界（保留存档文件）', onClick: function () { setDeleting(!deleting); setAdding(false); setDelMsg('') } }, '删除世界'),
             h('button', { className: 'dw-power' + (running ? ' stop' : ''), disabled: busy, onClick: power }, busy ? '……' : running ? '停止' : '开始')),
           adding ? h('div', { className: 'dw-newworld' },
             h('input', { type: 'text', 'aria-label': '世界的名字', placeholder: '世界的名字：字母、数字、- _', value: newId, onChange: function (e) { setNewId(e.target.value) } }),
             h('input', { type: 'text', 'aria-label': '我叫什么', placeholder: '我叫什么（可以以后再填）', value: newName, onChange: function (e) { setNewName(e.target.value) } }),
             h('button', { className: 'dw-btn primary', disabled: addBusy, onClick: add }, addBusy ? '添加中…' : '添加'),
             h('button', { className: 'dw-btn', onClick: function () { setAdding(false); setAddMsg('') } }, '取消'),
-            h('div', { className: 'dw-hint' }, addMsg ? h(Status, { msg: addMsg }) : '每个世界有自己的家、记忆和人设。添加后重启 DSH，在「新增世界」旁选它，再按「开始」。')) : null),
+            h('div', { className: 'dw-hint' }, addMsg ? h(Status, { msg: addMsg }) : '每个世界有自己的家、记忆和人设。添加后重启 DSH，在「新增世界」旁选它，再按「开始」。')) : null,
+          deleting ? h('div', { className: 'dw-newworld', role: 'region', 'aria-label': '移除世界确认' },
+            h('div', { className: 'dw-hint' }, delMsg ? h(Status, { msg: delMsg }) : running
+              ? '「' + snap.worldId + '」正在运行，请先点右上角「停止」再移除。'
+              : '将从 profile 配置中移除「' + snap.worldId + '」，重启 DSH 后生效。磁盘上的归档、日记、「我」和认识页都会保留。'),
+            h('button', { type: 'button', className: 'dw-btn danger', disabled: delBusy || running, onClick: removeCurrent }, delBusy ? '移除中…' : '确认移除'),
+            h('button', { type: 'button', className: 'dw-btn', onClick: function () { setDeleting(false); setDelMsg('') } }, '取消')) : null),
         h('nav', { className: 'dw-tabs' }, visibleTabs.map(function (t) { return h('button', { key: t[0], className: 'dw-tab' + (activeTab === t[0] ? ' on' : ''), onClick: function () { setTab(t[0]) } }, t[1]) })),
         activeTab === 'persona' || activeTab === 'prompt' ? h('div', { className: 'dw-pane' },
           h(HomeApply, { snap: snap, refresh: props.refresh }),
@@ -1943,12 +2380,362 @@ function worldConsole(react, worldId, createExtension) {
         activeTab === 'overview' ? h(Overview, { snap: snap, refresh: props.refresh }) : null,
         activeTab === 'records' ? h(Records, { snap: snap, tick: props.tick }) : null,
         activeTab === 'archive' ? h(MemorySearch, { zone: snap.timeZone }) : null,
-        activeTab === 'photos' ? h(PhotoAlbum, { tick: props.tick, zone: snap.timeZone }) : null,
+        activeTab === 'photos' ? h(PhotoAlbum, { tick: props.tick, zone: snap.timeZone, enabled: snap.photosEnabled !== false }) : null,
         activeTab === 'cfc' && snap.cfc ? h(VaCfc, { cfc: snap.cfc, running: running, zone: snap.timeZone, tick: props.tick, refresh: props.refresh }) : null,
         ext && typeof ext.renderTab === 'function' ? ext.renderTab(activeTab, { snap: snap, name: name, running: running, tick: props.tick, refresh: props.refresh }) : null)
     }
 
-    function Console(props) {
+    var TAB_GROUPS = [
+      { id: 'overview', label: '概览', icon: 'book' },
+      { id: 'persona', label: '人设', icon: 'quill' },
+      { id: 'memory', label: '记忆与对话', icon: 'spark' },
+      { id: 'connect', label: '连接', icon: 'link' },
+      { id: 'system', label: '系统', icon: 'clock' },
+    ]
+    var BIG_ICON_PATHS = {
+      book: 'M4 5.5C7 4 9.5 4 12 6c2.5-2 5-2 8-.5V19c-3-1.5-5.5-1.5-8 .5-2.5-2-5-2-8-.5Z M12 6v13',
+      home: 'M3 11l9-8 9 8M5.5 9.5V21h13V9.5M9.5 21v-6h5v6',
+      quill: 'M20.5 3.5c-6 1-10.5 4.5-13 10.5l-2 5.5 5-2.5c5.5-2.8 8.5-6.5 10-13.5ZM4.5 19.5c2.5-3.5 5.5-6 9-8',
+      clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 7v5l3.5 2',
+      frame: 'M3 5h18v14H3ZM3 16l5.5-5 4 3.5 3.5-3L21 16M8 9.2a1.3 1.3 0 1 0 0-2.6 1.3 1.3 0 0 0 0 2.6Z',
+      link: 'M9.5 14.5l5-5M8 12l-2.5 2.5a3.2 3.2 0 0 0 4.5 4.5L12.5 16.5M16 12l2.5-2.5a3.2 3.2 0 0 0-4.5-4.5L11.5 7.5',
+      spark: 'M12 3l1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3ZM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z',
+      dots: 'M5 12h.01M12 12h.01M19 12h.01',
+    }
+    var CHANNEL_TABS = ext && Array.isArray(ext.channelTabs) ? ext.channelTabs : []
+    var OVERVIEW_KEYS = ['ov:telemetry-notice', 'ov:update', 'ov:welcome', 'ov:now', 'ov:home', 'ov:health', 'ov:budget', 'ov:telemetry']
+    var MEMORY_KEYS = ['ov:memory', 'ov:memory-switch', 'ov:preset', 'ov:compact-after-review', 'ov:continuity-compaction']
+    var SYSTEM_KEYS = ['ov:schedule', 'ov:workspace', 'ov:appearance']
+    function isKnownConsoleTab(key) {
+      return key === 'overview' || key === 'appearance' || key === 'persona' || key === 'prompt' || key === 'records' || key === 'archive' || key === 'photos' || key === 'cfc' || CHANNEL_TABS.indexOf(key) !== -1
+    }
+    /** 小屋设置的界面外观开关（仅切换小屋设置容器的 dw-handbook-paper / dw-handbook-host）。 */
+    function ConsoleAppearance(props) {
+      var modeState = useState(function () { return props && props.mode ? props.mode : readConsoleAppearance() })
+      var mode = modeState[0], setMode = modeState[1]
+      var msgState = useState(''), msg = msgState[0], setMsg = msgState[1]
+      useEffect(function () { if (props && props.mode) setMode(props.mode) }, [props && props.mode])
+      function choose(next) {
+        if (next === mode) return
+        writeConsoleAppearance(next)
+        setMode(next)
+        setMsg(next === APPEARANCE_HOST ? '已切换到「跟随宿主」：小屋设置将沿用 DSH 当前的深浅色主题。' : '已切换到「手账纸面」：小屋设置使用浅色手账皮肤。')
+        if (props && typeof props.onChange === 'function') props.onChange(next)
+      }
+      function option(value, label) {
+        var on = mode === value
+        return h('button', {
+          key: value, type: 'button',
+          className: 'dw-btn' + (on ? ' primary' : ''),
+          'aria-pressed': on ? 'true' : 'false',
+          onClick: function () { choose(value) },
+        }, label)
+      }
+      return h(Card, { title: '界面外观' },
+        h('div', { className: 'dw-setting', role: 'group', 'aria-label': '界面外观' },
+          option(APPEARANCE_PAPER, '手账纸面'),
+          option(APPEARANCE_HOST, '跟随宿主')),
+        h('div', { className: 'dw-muted' }, '只影响小屋打开的手账设置界面，不会改变外部世界控制台。'),
+        h('div', { className: 'dw-muted' }, '没有手动选择时按环境自动取舍：浅色环境保留手账纸面，宿主或系统为深色时自动跟随宿主。选择只保存在这台电脑的浏览器里。'),
+        h(Status, { msg: msg }))
+    }
+    function overviewSections(snap, props) {
+      props = props || {}
+      var zone = snap.timeZone, life = snap.life, alarm = life && life.alarm, mem = snap.memory
+      var welcome = !snap.running && !life
+      var hasMemoryToggle = Boolean(mem && typeof mem.enabled === 'boolean')
+      var hasContinuity = typeof snap.continuityCompaction === 'boolean'
+      var hasHomeCard = Boolean(life || hasMemoryToggle || snap.workspace || typeof snap.compactAfterReview === 'boolean' || hasContinuity)
+      var items = []
+      function add(key, label, node) { if (node) items.push({ key: key, label: label, node: node }) }
+      var tel = snap.telemetry
+      if (tel && tel.enabled && !tel.noticeDismissed && !tel.disabledByEnv && !tel.disabledByConfig) {
+        add('ov:telemetry-notice', '匿名统计提示', h(TelemetryNotice, { telemetry: tel, refresh: props.refresh }))
+      }
+      var upd = snap.update
+      if (upd && (upd.newer || upd.error)) add('ov:update', '版本更新', h(UpdateNotice, { update: upd }))
+      if (welcome) add('ov:welcome', '开始入住', h(Card, null, h('div', { className: 'dw-welcome' },
+        h('h3', null, '我还没有住进来'),
+        h('div', { className: 'dw-muted' }, '先写下我是谁，再按右上角的「开始」。'),
+        h('ol', { className: 'dw-steps' },
+          h('li', null, '在「人设」里写我的名字、性格和你对我的愿景'),
+          h('li', null, '需要的话，在「人设 → 补充」里写你想让我长期记住的约定'),
+          h('li', null, '按「开始」建好我的房间和家，再叫醒我')))))
+      if (life) {
+        add('ov:now', '此刻', h(Card, { title: '此刻', delay: 0 },
+          h('div', { className: 'dw-big' }, statusLabel[life.status] || life.status),
+          alarm ? h('div', { style: { marginTop: 8 } }, h('span', { className: 'dw-muted' }, (sourceLabel[alarm.source] || '闹钟') + ' · '), local(alarm.at, zone), h('span', { className: 'dw-muted' }, '（还有 ' + remaining(alarm.at) + '）')) : h('div', { className: 'dw-muted' }, '没有待定的闹钟'),
+          alarm && alarm.note ? h('blockquote', { className: 'dw-quote' }, alarm.note) : null))
+      }
+      if (hasHomeCard) add('ov:home', '家', h(Card, { title: '家', delay: 60 },
+        life ? KV([
+          ['会话', String(life.homeSessionId || '还没有家').replace(/^session-/, '').slice(0, 8)],
+          ['下次回顾', life.review ? local(life.review.at, zone) : '—'],
+        ]) : null,
+        hasMemoryToggle ? h(MemorySwitch, { on: mem.enabled, onSaved: props.refresh, first: !life }) : null,
+        snap.workspace ? h(WorkspacePermission, { workspace: snap.workspace, onSaved: props.refresh, embedded: true, first: !life && !hasMemoryToggle }) : null,
+        typeof snap.compactAfterReview === 'boolean' ? h(CompactAfterReview, { on: snap.compactAfterReview, onSaved: props.refresh, embedded: true, first: !life && !hasMemoryToggle && !snap.workspace }) : null,
+        hasContinuity ? h(ContinuityCompaction, { on: snap.continuityCompaction, homeCompaction: snap.homeCompaction, onSaved: props.refresh, first: !life && !hasMemoryToggle && !snap.workspace && typeof snap.compactAfterReview !== 'boolean' }) : null))
+      add('ov:health', '健康', h(Health, { faults: snap.health, listen: snap.modules && snap.modules.listen, cfc: snap.cfc, running: snap.running, onSaved: props.refresh }))
+      add('ov:budget', '今日花费', h(Budget, { budget: snap.budget, zone: zone, onSaved: props.refresh }))
+      add('ov:memory', '记忆', h(Memory, { mem: mem, onSaved: props.refresh }))
+      if (hasMemoryToggle) add('ov:memory-switch', '记忆系统', h(Card, null, h(MemorySwitch, { on: mem.enabled, onSaved: props.refresh, first: true })))
+      var presetVisible = typeof snap.turnPrompt === 'string' || Boolean(snap.compactionPreset) || Boolean(mem && typeof mem.autoRecall === 'boolean') || Boolean(mem && Array.isArray(mem.recallTriggers) && mem.recallTriggers.length)
+      if (presetVisible) add('ov:preset', '会话预设', h(SessionPreset, { info: snap.compactionPreset, turnPrompt: snap.turnPrompt, autoRecall: mem && mem.autoRecall, recallTriggers: mem && mem.recallTriggers, refresh: props.refresh }))
+      if (typeof snap.compactAfterReview === 'boolean') add('ov:compact-after-review', '回顾后自动压缩', h(CompactAfterReview, { on: snap.compactAfterReview, onSaved: props.refresh }))
+      if (hasContinuity) add('ov:continuity-compaction', '连续性压缩', h(Card, null, h(ContinuityCompaction, { on: snap.continuityCompaction, homeCompaction: snap.homeCompaction, onSaved: props.refresh, first: true })))
+      if (snap.workspace) add('ov:workspace', '工作区权限', h(WorkspacePermission, { workspace: snap.workspace, onSaved: props.refresh }))
+      if (snap.schedule) add('ov:schedule', '作息', h(Schedule, { schedule: snap.schedule, onSaved: props.refresh }))
+      add('ov:appearance', '界面外观', h(ConsoleAppearance, { mode: props.appearance, onChange: props.onAppearanceChange }))
+      if (ext && typeof ext.overviewCards === 'function') {
+        var extraCards = ext.overviewCards(snap, props)
+        if (Array.isArray(extraCards)) extraCards.forEach(function (node, i) {
+          if (!node) return
+          var nodeProps = node.props || {}
+          var label = Object.prototype.hasOwnProperty.call(nodeProps, 'modules') ? '接入' : Object.prototype.hasOwnProperty.call(nodeProps, 'balcony') ? '阳台' : nodeProps.title || '扩展'
+          add('ov:ext:' + i, label, node)
+        })
+      }
+      if (snap.telemetry) add('ov:telemetry', '匿名使用统计', h(TelemetryCard, { telemetry: snap.telemetry, refresh: props.refresh }))
+      return items
+    }
+    function consoleGroups(snap, props, tabs) {
+      var allTabs = Array.isArray(tabs) ? tabs : CORE_TABS
+      var visibleTabs = allTabs.filter(function (t) { return t[0] !== 'room' && (t[0] !== 'cfc' || Boolean(snap && snap.cfc)) })
+      var tabLabels = {}
+      visibleTabs.forEach(function (t) { tabLabels[t[0]] = t[1] })
+      var overviewItems = overviewSections(snap, props)
+      var overviewByKey = {}
+      overviewItems.forEach(function (item) { overviewByKey[item.key] = item })
+      function ovItem(key) {
+        var item = overviewByKey[key]
+        if (!item) return null
+        return { key: item.key, label: item.label, node: item.node, tab: 'overview' }
+      }
+      function tabItem(key, label) {
+        if (!Object.prototype.hasOwnProperty.call(tabLabels, key)) return null
+        return { key: key, label: label || tabLabels[key], tab: key }
+      }
+      function itemsForGroup(g) {
+        if (!g) return []
+        var out = []
+        function add(item) { if (item) out.push(item) }
+        if (g.id === 'overview') {
+          OVERVIEW_KEYS.forEach(function (k) { add(ovItem(k)) })
+          add(tabItem('appearance'))
+          return out
+        }
+        if (g.id === 'persona') {
+          add(tabItem('persona')); add(tabItem('prompt')); return out
+        }
+        if (g.id === 'memory') {
+          MEMORY_KEYS.forEach(function (k) { add(ovItem(k)) })
+          add(tabItem('archive')); add(tabItem('photos'))
+          add(tabItem('cfc', '心境'))
+          return out
+        }
+        if (g.id === 'connect') {
+          overviewItems.forEach(function (item) { if (item.key.indexOf('ov:ext:') === 0) add({ key: item.key, label: item.label, node: item.node, tab: 'overview' }) })
+          CHANNEL_TABS.forEach(function (k) { add(tabItem(k)) })
+          return out
+        }
+        if (g.id === 'system') {
+          SYSTEM_KEYS.forEach(function (k) { add(ovItem(k)) })
+          add(tabItem('records'))
+          visibleTabs.forEach(function (t) { if (!isKnownConsoleTab(t[0])) out.push({ key: t[0], label: t[1], tab: t[0] }) })
+          return out
+        }
+        return out
+      }
+      var groups = TAB_GROUPS.map(function (g) {
+        return { id: g.id, label: g.label, icon: g.icon, items: itemsForGroup(g) }
+      }).filter(function (g) { return g.items.length })
+      return { visibleTabs: visibleTabs, tabLabels: tabLabels, groups: groups }
+    }
+    /** 小屋专属手账版五组两栏设置视图（复用全部卡片与接口，不影响外部扁平控制台）。 */
+    function HandbookView(props) {
+      var snap = props.snap, error = props.error
+      var tabState = useState('overview'), tab = tabState[0], setTab = tabState[1]
+      var subState = useState(''), sub = subState[0], setSub = subState[1]
+      var busyState = useState(false), busy = busyState[0], setBusy = busyState[1]
+      var failState = useState(null), fail = failState[0], setFail = failState[1]
+      var running = snap.running === true
+      var name = snap.name && snap.name !== 'TA' ? snap.name : ''
+      var addingState = useState(false), adding = addingState[0], setAdding = addingState[1]
+      var newIdState = useState(''), newId = newIdState[0], setNewId = newIdState[1]
+      var newNameState = useState(''), newName = newNameState[0], setNewName = newNameState[1]
+      var addMsgState = useState(''), addMsg = addMsgState[0], setAddMsg = addMsgState[1]
+      var addBusyState = useState(false), addBusy = addBusyState[0], setAddBusy = addBusyState[1]
+      var deletingState = useState(false), deleting = deletingState[0], setDeleting = deletingState[1]
+      var delMsgState = useState(''), delMsg = delMsgState[0], setDelMsg = delMsgState[1]
+      var delBusyState = useState(false), delBusy = delBusyState[0], setDelBusy = delBusyState[1]
+      var worldOptions = list(props.worlds).length ? props.worlds : (snap.worldId ? [snap.worldId] : [])
+      function add() {
+        if (!newId.trim()) { setAddMsg('请填世界的名字'); return }
+        setAddBusy(true); setAddMsg('')
+        addWorld(newId.trim(), newName.trim()).then(function (added) {
+          setAddBusy(false); setNewId(''); setNewName('')
+          setAddMsg('已添加「' + added.worldId + '」。重启 DSH 后在「新增世界」旁选它，再按「开始」。')
+        }, function (e) { setAddBusy(false); setAddMsg('添加失败：' + (e.message || e)) })
+      }
+      function removeCurrent() {
+        setDelBusy(true); setDelMsg('')
+        removeWorld(snap.worldId).then(function (removed) {
+          setDelBusy(false)
+          setDelMsg('已从配置移除「' + removed.worldId + '」。重启 DSH 后生效（磁盘上的存档文件已保留）。')
+        }, function (e) { setDelBusy(false); setDelMsg('删除失败：' + (e.message || e)) })
+      }
+      function power() {
+        if (running && !window.confirm('停止后，我不会再被叫醒，记忆块、人设和世界提示词都会撤下，这段时间的对话也不记。要停止吗？')) return
+        setBusy(true); setFail(null)
+        post(running ? 'stop' : 'start').then(function () { props.refresh(); notifyLaunchChange() }, function (e) { setFail(String(e.message || e)) }).then(function () { setBusy(false) })
+      }
+      var consoleIndex = consoleGroups(snap, props, TABS)
+      var groups = consoleIndex.groups
+      var activeTab = tab === 'room' || (tab === 'cfc' && !(snap && snap.cfc)) ? 'overview' : tab
+      useEffect(function () { if (tab === 'room' || (tab === 'cfc' && !(snap && snap.cfc))) setTab('overview') }, [tab, Boolean(snap && snap.cfc)])
+      var groupLast = useRef({})
+      function selectItem(g, key) {
+        if (!g || !key) return
+        var items = g.items || [], picked = null
+        for (var i = 0; i < items.length; i++) { if (items[i].key === key) { picked = items[i]; break } }
+        if (!picked) return
+        groupLast.current[g.id] = key
+        setSub(key)
+        var nextTab = picked.tab || 'overview'
+        if (tab !== nextTab) setTab(nextTab)
+      }
+      function goGroup(g) {
+        if (!g) return
+        var items = g.items || []
+        if (!items.length) return
+        var last = groupLast.current[g.id], next = ''
+        for (var i = 0; i < items.length; i++) { if (items[i].key === last) { next = last; break } }
+        if (!next) next = items[0].key
+        selectItem(g, next)
+      }
+      var activeGroup = null, activeItems = [], activeSub = '', activeItem = null, activeSection = null
+      for (var gi = 0; gi < groups.length; gi++) {
+        var giItems = groups[gi].items
+        for (var si = 0; si < giItems.length; si++) {
+          if (giItems[si].key === sub) { activeGroup = groups[gi]; activeItems = giItems; activeSub = sub; activeItem = giItems[si]; break }
+        }
+        if (activeGroup) break
+      }
+      if (!activeGroup) {
+        for (var gj = 0; gj < groups.length; gj++) {
+          if (groups[gj].id === activeTab) { activeGroup = groups[gj]; activeItems = groups[gj].items; break }
+        }
+        if (!activeGroup) {
+          for (var gk = 0; gk < groups.length && !activeGroup; gk++) {
+            for (var sk = 0; sk < groups[gk].items.length; sk++) {
+              var cand = groups[gk].items[sk]
+              if (cand.key === activeTab || cand.tab === activeTab) { activeGroup = groups[gk]; activeItems = groups[gk].items; break }
+            }
+          }
+        }
+      }
+      if (!activeGroup) { activeGroup = groups[0] || null; activeItems = activeGroup ? activeGroup.items : [] }
+      if (activeGroup) {
+        if (!activeSub) {
+          var lastKey = groupLast.current[activeGroup.id]
+          for (var ai = 0; ai < activeItems.length; ai++) { if (activeItems[ai].key === lastKey) { activeSub = lastKey; break } }
+          if (!activeSub) activeSub = activeItems.length ? activeItems[0].key : ''
+        }
+        groupLast.current[activeGroup.id] = activeSub
+        for (var aj = 0; aj < activeItems.length; aj++) { if (activeItems[aj].key === activeSub) { activeItem = activeItems[aj]; activeSection = activeItems[aj].node || null; break } }
+      }
+      var renderTab = activeItem ? (activeItem.tab || 'overview') : activeTab
+      function groupMark(g) {
+        if (g.id === 'overview') return running ? '运行中' : '已停止'
+        return g.items.length + ' 项'
+      }
+      return h('div', { className: 'dw' },
+        h('header', { className: 'dw-head' + (running ? ' dw-on' : '') },
+          h('div', { className: 'dw-title' },
+            h('small', null, 'world · ' + snap.worldId),
+            h('h2', null, (name || '我') + '的世界'),
+            h('div', { className: 'dw-state' }, h('i', { className: 'dw-dot' }), running ? '运行中' : '已停止', ' · ', local(snap.now, snap.timeZone),
+              error ? h('span', { className: 'dw-bad' }, ' · 刷新失败：' + error) : null,
+              fail ? h('span', { className: 'dw-bad' }, ' · ' + fail) : null)),
+          h('div', { className: 'dw-acts' },
+            worldOptions.length ? h('select', {
+              className: 'dw-world-select',
+              name: 'world',
+              'aria-label': '切换世界',
+              title: '切换世界',
+              value: snap.worldId || worldOptions[0],
+              onChange: function (e) {
+                var next = e.target.value
+                if (typeof props.onSelectWorld === 'function' && next && next !== snap.worldId) props.onSelectWorld(next)
+              },
+            }, worldOptions.map(function (id) { return h('option', { key: id, value: id }, id) })) : null,
+            h('button', { className: 'dw-ghost' + (adding ? ' on' : ''), onClick: function () { setAdding(!adding); setDeleting(false); setAddMsg('') } }, '＋ 新增世界'),
+            h('button', { type: 'button', className: 'dw-ghost dw-danger' + (deleting ? ' on' : ''), disabled: worldOptions.length <= 1, title: worldOptions.length <= 1 ? '至少保留一个世界' : '从配置移除当前世界（保留存档文件）', onClick: function () { setDeleting(!deleting); setAdding(false); setDelMsg('') } }, '删除世界'),
+            h('button', { className: 'dw-power' + (running ? ' stop' : ''), disabled: busy, onClick: power }, busy ? '……' : running ? '停止' : '开始')),
+          adding ? h('div', { className: 'dw-newworld' },
+            h('input', { type: 'text', 'aria-label': '世界的名字', placeholder: '世界的名字：字母、数字、- _', value: newId, onChange: function (e) { setNewId(e.target.value) } }),
+            h('input', { type: 'text', 'aria-label': '我叫什么', placeholder: '我叫什么（可以以后再填）', value: newName, onChange: function (e) { setNewName(e.target.value) } }),
+            h('button', { className: 'dw-btn primary', disabled: addBusy, onClick: add }, addBusy ? '添加中…' : '添加'),
+            h('button', { className: 'dw-btn', onClick: function () { setAdding(false); setAddMsg('') } }, '取消'),
+            h('div', { className: 'dw-hint' }, addMsg ? h(Status, { msg: addMsg }) : '每个世界有自己的家、记忆和人设。添加后重启 DSH，在「新增世界」旁选它，再按「开始」。')) : null,
+          deleting ? h('div', { className: 'dw-newworld', role: 'region', 'aria-label': '移除世界确认' },
+            h('div', { className: 'dw-hint' }, delMsg ? h(Status, { msg: delMsg }) : running
+              ? '「' + snap.worldId + '」正在运行，请先点右上角「停止」再移除。'
+              : '将从 profile 配置中移除「' + snap.worldId + '」，重启 DSH 后生效。磁盘上的归档、日记、「我」和认识页都会保留。'),
+            h('button', { type: 'button', className: 'dw-btn danger', disabled: delBusy || running, onClick: removeCurrent }, delBusy ? '移除中…' : '确认移除'),
+            h('button', { type: 'button', className: 'dw-btn', onClick: function () { setDeleting(false); setDelMsg('') } }, '取消')) : null),
+        h('nav', { className: 'dw-bigtags', 'aria-label': '控制台分区' }, groups.map(function (g) {
+          var on = Boolean(activeGroup && activeGroup.id === g.id)
+          return h('button', {
+            key: g.id, type: 'button',
+            className: 'dw-bigtag' + (on ? ' on' : ''),
+            'aria-pressed': on ? 'true' : 'false',
+            onClick: function () { goGroup(g) },
+          },
+            h('span', { className: 'dw-bigtag-ic', 'aria-hidden': 'true' },
+              h('svg', { width: 20, height: 20, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', focusable: 'false' },
+                h('path', { d: BIG_ICON_PATHS[g.icon] || BIG_ICON_PATHS.dots }))),
+            h('b', null, g.label),
+            h('small', null, groupMark(g)))
+        })),
+        h('div', { className: 'dw-settings-columns' },
+          h('aside', { className: 'dw-subnav', 'aria-label': activeGroup.label + ' · 当前分组页签' },
+            activeItems.map(function (item) {
+              var on = activeSub === item.key
+              var onlyOne = activeItems.length === 1
+              return h('button', {
+                key: item.key, type: 'button',
+                className: 'dw-subnav-item' + (on ? ' on' : ''),
+                'aria-current': on ? 'page' : undefined,
+                onClick: function () { selectItem(activeGroup, item.key) },
+              },
+                h('span', { className: 'dw-subnav-ic', 'aria-hidden': 'true' },
+                  onlyOne
+                    ? h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', focusable: 'false' },
+                        h('path', { d: BIG_ICON_PATHS[activeGroup.icon] || BIG_ICON_PATHS.dots }))
+                    : h('i', { className: 'dw-subnav-dot' })),
+                h('span', { className: 'dw-subnav-label' }, item.label),
+                on
+                  ? h('small', { className: 'dw-subnav-mark' }, '当前')
+                  : (onlyOne ? h('small', { className: 'dw-subnav-mark' }, groupMark(activeGroup)) : null))
+            })),
+          h('section', { className: 'dw-main', 'aria-label': activeGroup.label + ' · 当前页面' },
+            h('div', { className: 'dw-content', 'data-dw-tab': renderTab, 'data-dw-sub': activeSub },
+              renderTab === 'persona' || renderTab === 'prompt' ? h('div', { className: 'dw-pane' },
+                h(HomeApply, { snap: snap, refresh: props.refresh }),
+                renderTab === 'persona' ? h(PersonaEditor, { onSaved: props.refresh }) : h(PromptEditor, null)) : null,
+              renderTab === 'overview' ? h('div', { className: 'dw-pane dw-overview-section', 'data-dw-overview': activeSub }, activeSection || h(Overview, { snap: snap, refresh: props.refresh })) : null,
+              renderTab === 'records' ? h(Records, { snap: snap, tick: props.tick }) : null,
+              renderTab === 'archive' ? h(MemorySearch, { zone: snap.timeZone }) : null,
+              renderTab === 'photos' ? h(PhotoAlbum, { tick: props.tick, zone: snap.timeZone, enabled: snap.photosEnabled !== false }) : null,
+              renderTab === 'cfc' && snap.cfc ? h(VaCfc, { cfc: snap.cfc, running: running, zone: snap.timeZone, refresh: props.refresh }) : null,
+              ext && typeof ext.renderTab === 'function' ? ext.renderTab(renderTab, { snap: snap, name: name, running: running, tick: props.tick, refresh: props.refresh }) : null))
+        )
+      )
+    }
+
+    function useConsoleSnapshot(onMount) {
       var snapState = useState(null), snap = snapState[0], setSnap = snapState[1]
       var errorState = useState(null), error = errorState[0], setError = errorState[1]
       var offState = useState(false), off = offState[0], setOff = offState[1]
@@ -1956,6 +2743,7 @@ function worldConsole(react, worldId, createExtension) {
       var loadRef = useRef(null)
       useEffect(function () {
         ensureStyle()
+        if (typeof onMount === 'function') onMount()
         var alive = true, pending = false, timer = null
         function load() {
           if (!alive || pending) return
@@ -1977,20 +2765,58 @@ function worldConsole(react, worldId, createExtension) {
         document.addEventListener('visibilitychange', onVisible)
         return function () { alive = false; loadRef.current = null; if (timer) clearInterval(timer); document.removeEventListener('visibilitychange', onVisible) }
       }, [])
-      var fastPoll = Boolean(snap && snap.modules && snap.modules.listen && snap.modules.listen.installing) || Boolean(snap && snap.cfc && snap.cfc.env && (snap.cfc.env.status === 'installing' || snap.cfc.env.status === 'checking'))
+      var fastPoll = Boolean(snap && snap.modules && snap.modules.listen && snap.modules.listen.installing) || Boolean(snap && snap.cfc && snap.cfc.env && (snap.cfc.env.status === 'installing' || snap.cfc.env.status === 'checking')) || Boolean(snap && snap.voice && snap.voice.env && (snap.voice.env.status === 'installing' || snap.voice.env.status === 'checking'))
       useEffect(function () {
         if (!fastPoll || off) return
         var id = setInterval(function () { if (document.visibilityState === 'visible' && loadRef.current) loadRef.current() }, 1500)
         return function () { clearInterval(id) }
       }, [fastPoll, off])
-      if (off) return h('div', { className: 'dw' }, h('div', { className: 'dw-muted' }, '世界控制台需要桌面版宿主'))
-      if (!snap) return h('div', { className: 'dw' }, error ? h('div', { className: 'dw-bad' }, '读取失败：' + error) : h('div', { className: 'dw-muted' }, '读取中…'))
-      return h(View, { snap: snap, error: error, tick: tick, worlds: props && props.worlds, onSelectWorld: props && props.onSelectWorld, refresh: function () { if (loadRef.current) loadRef.current() } })
+      return { snap: snap, error: error, off: off, tick: tick, refresh: function () { if (loadRef.current) loadRef.current() } }
     }
 
+    function Console(props) {
+      var st = useConsoleSnapshot()
+      if (st.off) return h('div', { className: 'dw' }, h('div', { className: 'dw-muted' }, '世界控制台需要桌面版宿主'))
+      if (!st.snap) return h('div', { className: 'dw' }, st.error ? h('div', { className: 'dw-bad' }, '读取失败：' + st.error) : h('div', { className: 'dw-muted' }, '读取中…'))
+      return h(View, { snap: st.snap, error: st.error, tick: st.tick, worlds: props && props.worlds, onSelectWorld: props && props.onSelectWorld, refresh: st.refresh })
+    }
 
-    var coreTest = { UpdateNotice: UpdateNotice, Budget: Budget, Health: Health, VaCfc: VaCfc, CfcHistoryChart: CfcHistoryChart, TrailPlot: TrailPlot, TrailSumChart: TrailSumChart, MoodTrail: MoodTrail, Memory: Memory, SessionPreset: SessionPreset, MemorySearch: MemorySearch, latest: latest, searchMemory: searchMemory, memoryQuery: memoryQuery, dayStartIso: dayStartIso, WorkspacePermission: WorkspacePermission, ModelSettings: ModelSettings, CompactAfterReview: CompactAfterReview, Schedule: Schedule, HomeApply: HomeApply, PhotoAlbum: PhotoAlbum, Activity: Activity, Diary: Diary, View: View, Overview: Overview, PersonaEditor: PersonaEditor, PromptEditor: PromptEditor, loadSnapshot: loadSnapshot, renderPersona: renderPersona }
-    return { Console: Console, test: ext && ext.test ? Object.assign({}, coreTest, ext.test) : coreTest }
+    function HandbookConsole(props) {
+      var st = useConsoleSnapshot(ensureHandbookStyle)
+      var appearanceState = useState(readConsoleAppearance)
+      var appearance = appearanceState[0], setAppearance = appearanceState[1]
+      useEffect(function () {
+        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+        var mq = null
+        try { mq = window.matchMedia('(prefers-color-scheme: dark)') } catch (e) { mq = null }
+        if (!mq || typeof mq.addEventListener !== 'function') return
+        function onMedia() { if (!savedConsoleAppearance()) setAppearance(readConsoleAppearance()) }
+        mq.addEventListener('change', onMedia)
+        return function () { try { mq.removeEventListener('change', onMedia) } catch (e) {} }
+      }, [])
+      var body = st.off
+        ? h('div', { className: 'dw' }, h('div', { className: 'dw-muted' }, '世界控制台需要桌面版宿主'))
+        : !st.snap
+          ? h('div', { className: 'dw' }, st.error ? h('div', { className: 'dw-bad' }, '读取失败：' + st.error) : h('div', { className: 'dw-muted' }, '读取中…'))
+          : h(HandbookView, { snap: st.snap, error: st.error, tick: st.tick, worlds: props && props.worlds, onSelectWorld: props && props.onSelectWorld, refresh: st.refresh, appearance: appearance, onAppearanceChange: setAppearance })
+      return h('div', {
+        className: 'dw-page dw-present ' + (appearance === APPEARANCE_HOST ? 'dw-handbook-host' : 'dw-handbook-paper'),
+        style: {
+          height: '100%',
+          overflowY: 'auto',
+          boxSizing: 'border-box',
+          padding: '28px clamp(20px, 4vw, 48px) 48px',
+          paddingInlineStart: 'max(clamp(20px, 4vw, 48px), var(--dsh-frame-leading-clearance, 0px))',
+        },
+      },
+        h('div', { className: 'dw-present-tools' },
+          h('button', { type: 'button', className: 'dw-present-return', onClick: props && props.onReturnCottage, 'aria-label': '返回小屋', title: '返回小屋（Esc）' }, '返回小屋'),
+          h('button', { type: 'button', className: 'dw-present-session', onClick: props && props.onReturnSession, 'aria-label': '返回会话', title: '返回会话' }, '返回会话')),
+        h('div', { className: 'dw-settings-root' }, body))
+    }
+
+    var coreTest = { UpdateNotice: UpdateNotice, Budget: Budget, Health: Health, VaCfc: VaCfc, CfcHistoryChart: CfcHistoryChart, TrailPlot: TrailPlot, TrailSumChart: TrailSumChart, MoodTrail: MoodTrail, Memory: Memory, MemorySwitch: MemorySwitch, SessionPreset: SessionPreset, MemorySearch: MemorySearch, latest: latest, searchMemory: searchMemory, memoryQuery: memoryQuery, dayStartIso: dayStartIso, WorkspacePermission: WorkspacePermission, ModelSettings: ModelSettings, CompactAfterReview: CompactAfterReview, ContinuityCompaction: ContinuityCompaction, Schedule: Schedule, HomeApply: HomeApply, PhotoAlbum: PhotoAlbum, Activity: Activity, Diary: Diary, View: View, HandbookView: HandbookView, Overview: Overview, PersonaEditor: PersonaEditor, PromptEditor: PromptEditor, loadSnapshot: loadSnapshot, renderPersona: renderPersona, applyPersonaCard: applyPersonaCard, TAB_GROUPS: TAB_GROUPS, CORE_TABS: CORE_TABS, overviewSections: overviewSections, consoleGroups: consoleGroups, isKnownConsoleTab: isKnownConsoleTab, ConsoleAppearance: ConsoleAppearance, ensureHandbookStyle: ensureHandbookStyle, resolveConsoleAppearance: resolveConsoleAppearance, readConsoleAppearance: readConsoleAppearance }
+    return { Console: Console, HandbookConsole: HandbookConsole, test: ext && ext.test ? Object.assign({}, coreTest, ext.test) : coreTest }
   }
 
   var SELECTED_WORLD_KEY = 'dsh-world.selected'
@@ -2038,6 +2864,13 @@ function worldConsole(react, worldId, createExtension) {
   /** 往 profile 的配置里加一个世界；宿主启动时才读配置，所以要重启后才出现。 */
   async function addWorld(worldId, companionName) {
     var response = await fetch(worldsPath, { method: 'POST', cache: 'no-store', headers: { 'content-type': 'application/json', 'x-dsh-world': '1' }, body: JSON.stringify({ worldId: worldId, companionName: companionName }) })
+    var body = await response.json().catch(function () { return {} })
+    if (!response.ok) throw new Error(body.error || 'HTTP ' + response.status)
+    return body
+  }
+  /** 从 profile 配置中移除一个新增的世界（保留存档文件）；重启后生效。 */
+  async function removeWorld(worldId) {
+    var response = await fetch(worldsPath, { method: 'DELETE', cache: 'no-store', headers: { 'content-type': 'application/json', 'x-dsh-world': '1' }, body: JSON.stringify({ worldId: worldId }) })
     var body = await response.json().catch(function () { return {} })
     if (!response.ok) throw new Error(body.error || 'HTTP ' + response.status)
     return body

@@ -128,7 +128,8 @@ test('first start builds the home with a title and gives world sessions the alar
   chat.followup(userMessage('hi')); await chat.whenIdle();
   const names = toolNames(s.requests[1]);
   assert.ok(!names.includes('read_diary') && !names.includes('reach_out'));
-  assert.ok(['plan_next', 'check_alarm', 'cancel_alarm', 'plan_day'].every(name => count(names, name) === 1), 'the alarm can be set from any of her sessions');
+  assert.ok(['plan_next', 'check_alarm', 'cancel_alarm'].every(name => count(names, name) === 1), 'the alarm can be set from any of her sessions');
+  assert.equal(count(names, 'plan_day'), 0, 'plan_day has been removed');
   assert.equal(s.store.wakes().length, 1); assert.equal(s.store.wakes()[0].source, 'first');
 });
 test('her room is a workspace of the host, named for her, and a new home is built in it', async t => {
@@ -386,18 +387,17 @@ test('her file tools can create an old diary and write today’s diary', async t
   await s.start();
   assert.deepEqual(written, [diary('2026-10-22'), diary('2026-10-23')]);
 });
-test('her wiki is written at home only; another of her sessions is told to note it in today\'s diary instead', async t => {
+test('her wiki may be written directly from both home and group sessions', async t => {
   const written: string[] = [];
   const page = () => join(s.worldDir, 'room', '认识', '小林.md');
-  // The home's first turn writes a page; the group session's first request tries the same page.
+  // Both home and group sessions may write directly to `认识/`.
   const s = await setup(t, (_request, index) => index === 0 || index === 2 ? toolCall('write', { file_path: page(), content: '几次相处' }, `wiki-${index}`) : textResponse('好'));
   s.ctx.tools.register(defineTool({ name: 'write', description: 'test', parameters: { file_path: { type: 'string' }, content: { type: 'string' } }, output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute: async args => { written.push(String((args as { file_path: string }).file_path)); return 'ok'; } }));
   await s.start();
   assert.deepEqual(written, [page()], 'her home wrote the page');
   const group = await createAgent(s.ctx, 'group');
   group.followup(userMessage('群里说起小林')); await group.whenIdle();
-  assert.deepEqual(written, [page()], 'the group session did not');
-  assert.match(JSON.stringify(s.requests.at(-1)!.messages), /认识页只在家里整理（每晚回顾时）。现在想到的，先记进今天的日记/);
+  assert.deepEqual(written, [page(), page()], 'the group session wrote the page directly too');
 });
 test('the home only checks the total character count before handing off a self write', async t => {
   const saved: string[] = [];
@@ -418,12 +418,15 @@ test('her evening review asks her to tidy her wiki, and is followed by what it i
   await createAgent(shipped.ctx, 'home-0'); await shipped.start();
   shipped.timers.advance(11 * 3_600_000); await shipped.idle();
   const text = textOf(shipped.requests[0]!);
-  assert.match(text, /\n\*\*认识\*\*\n对照今天的对话和刚记完的日记，再看看 [^ ]*room[\\/]认识 下的目录和相关页/);
-  assert.match(text, /目录\.md 是帮我想起各页内容的索引，全篇 3000 字以内/);
-  assert.match(text, /每页占一行（50 字以内），顺手带上外号、别称、关键地点、物件、没了结的小事或学到的关键技能当线索/);
-  assert.match(text, /只聊过几句的陌生人[^\n]*觉得这人不错、也有具体、值得记住的事才单独建页[\s\S]*自己当时猜的或随口提的，就按「我觉得\/好像」来记[\s\S]*先改指向旧页的 \[\[链接\]\] 再收掉旧页/);
-  assert.doesNotMatch(text, /原话照录并留下 memory_read 引用/);
-  assert.match(text, /\n\*\*笔记\*\*\n[^\n]*给我自己看[^\n]*情绪[^\n]*note_add[^\n]*room[\\/]note\.md[^\n]*想法和感受[^\n]*记过的也不用重抄/);
+  assert.match(text, /\n\*\*认识\*\*\n看看今天有没有什么值得慢慢留进 [^ ]*room[\\/]认识 的新东西（没有新变化就跳过）。/);
+  assert.match(text, /wiki_obs_add[^\n]*YYYY-MM-DD/);
+  assert.match(text, /`aliases` 写短一点的核心词/);
+  assert.match(text, /`thread` 留给真正还没完的事/);
+  assert.match(text, /太老的状态不会硬塞/);
+  assert.match(text, /更新 `目录\.md`（全篇 3000 字以内）/);
+  assert.match(text, /每页一行（50 字以内）/);
+  assert.match(text, /wiki_obs_done/);
+  assert.match(text, /\n\*\*笔记\*\*\n[^\n]*这几天还要惦记的短期提醒[^\n]*滑出窗口就会过去[^\n]*note_add[^\n]*room[\\/]note\.md[^\n]*直接写进上面的「认识」/);
   assert.match(text, /认识页的情况：1 处 \[\[链接\]\] 指向还没有的页：小林 → 林子/);
   gaps = undefined;
   wikiCatalogMaxChars = 2500;
@@ -548,7 +551,7 @@ test('every evening at 23:00 she looks back on the day: its records, her diary, 
   assert.ok(!text.includes('做过的事在'), 'no activity file today, so it is not mentioned');
   // The diary first, then whether she has changed: what happened goes to the diary, never into her 「我」.
   assert.match(text, /\n\*\*日记\*\*\n回头想想今天[^\n]*流水账[^\n]*金句[^\n]*写检讨[^\n]*三五句也没关系。[^\n]*2026-10-23[^\n]*对应日期的文件。[^\n]*<!-- 感受：松了口气｜不用为自己辩解 -->[^\n]*不用每篇都标。\n\n\*\*我\*\*\n[^\n]*全篇 5000 字以内[^\n]*太长时先收短过时或重复的内容/);
-  assert.doesNotMatch(text, /固定六段|每段 800 字|每页一行/);
+  assert.doesNotMatch(text, /固定六段|每段 800 字/);
   assert.match(text, /改之前的那份在 [^ ]*self\.history[\\/]2026-10-23\.md/);
   assert.equal(await readFile(join(s.worldDir, 'room', 'self.history', '2026-10-23.md'), 'utf8'), '我是早上的我');
   assert.deepEqual(s.store.read().review, { at: '2026-10-24T14:00:00.000Z', day: '2026-10-24' });
@@ -624,7 +627,7 @@ test('a look back missed while the app was closed comes late, for the day it bel
   await s.start();
   const text = textOf(s.requests[0]!);
   assert.match(text, /回头看看 2026-10-22 这一天吧[\s\S]*这一天没有聊天记录[\s\S]*做过的事在 [^\n]*2026-10-22\.jsonl[\s\S]*（晚了 13 小时/);
-  assert.match(text, /对照今天的对话和刚记完的日记/);
+  assert.match(text, /看看今天有没有什么值得慢慢留进 [^\n]*认识 的新东西/);
   assert.ok(!text.includes('改之前的那份'), 'no 「我」 yet, nothing kept');
   assert.deepEqual(s.store.read().review, { at: '2026-10-23T14:00:00.000Z', day: '2026-10-23' }, 'the next one is tonight');
 });
@@ -1008,6 +1011,8 @@ test('compactions in world sessions are recorded for the console', async t => {
   await s.ctx.plugin(ToolFreeCompaction, { auto: false, timeZone: 'UTC', headroomTokens: 0, maxTokens: 128 }).await();
   await s.start();
   const home = s.ctx.agents.get(SessionId(s.life.snapshot().homeSessionId!))!;
+  home.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '长一点的对话内容 '.repeat(40) }] }));
+  await home.whenIdle();
   assert.ok(await s.ctx.compaction.compactNow(home, new AbortController().signal));
   assert.equal(s.store.compactions().length, 1); assert.equal(s.store.compactions()[0].ok, true);
   assert.ok((s.store.compactions()[0].shadowedTokens ?? 0) > 0);
@@ -1018,6 +1023,8 @@ test('a compaction log that cannot be written is a fault', async t => {
   await s.ctx.plugin(ToolFreeCompaction, { auto: false, timeZone: 'UTC', headroomTokens: 0, maxTokens: 128 }).await();
   await s.start();
   const home = s.ctx.agents.get(SessionId(s.life.snapshot().homeSessionId!))!;
+  home.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '长一点的对话内容 '.repeat(40) }] }));
+  await home.whenIdle();
   assert.ok(await s.ctx.compaction.compactNow(home, new AbortController().signal));
   assert.ok(s.faults().some(fault => fault.startsWith('压缩记录写入失败：')));
 });
@@ -1081,7 +1088,7 @@ test('quiet wake facts travel with the planned wake, while a morning wake stays 
   s.timers.advance(60_000); await s.idle();
   const planned = s.requests[1]!.messages.at(-1)!;
   assert.deepEqual(planned.role === 'user' && planned.source, { kind: 'dsh-world-life', alarmWake: true, quietWake: true });
-  assert.match(textOf({ messages: [planned] } as GenerateOptions), /上次留的念头：「晚点再来」。\n\n群里还是原样。\n\n今天想怎么过？/);
+  assert.match(textOf({ messages: [planned] } as GenerateOptions), /上次留的念头：「晚点再来」。\n\n群里还是原样。$/);
   assert.deepEqual(seen[0], ['2026-10-23T03:01:00.000Z', s.life.snapshot().homeSessionId, '2026-10-23T03:00:00.000Z']);
   const close = s.requests[2]!.messages.at(-1)!;
   assert.deepEqual(close.role === 'user' && close.source, { kind: 'dsh-world-life', wakeClosing: true });
@@ -1370,40 +1377,26 @@ test('stopping while alarm facts are gathered delivers nothing and keeps the ala
   assert.equal(s.requests.length, before);
   assert.equal(s.alarm()?.source, 'plan');
 });
-test('daily outline persists, overlapping temporary alarm takes precedence, other nodes still ring', async t => {
-  const s = await setup(t, () => textResponse('嗯'));
-  await s.start();
-  s.life.planDay([{ at: '13:00', note: '午饭' }, { at: '14:00', note: '看书' }, { at: '15:00', note: '散步' }]);
-  assert.throws(() => s.life.planDay([]), /已经安排过/);
-  s.life.planNext({ at: '2026-10-23T14:00:00+09:00' }, '新念头');
-  s.restart(); await s.start();
+test('legacy persisted dayPlan nodes and in-flight dayPlan deliveries are ignored/retired on startup and do not suppress the closing reminder', async t => {
+  const s = await setup(t, () => textResponse('嗯'), { before: async dir => {
+    const planAt = '2026-10-23T04:00:00Z';
+    await writeFile(join(dir, 'life.json'), JSON.stringify({
+      version: 1, homeSessionId: 'home-0',
+      dayPlan: { day: '2026-10-23', setAt: '2026-10-23T02:00:00Z', items: [{ at: planAt, note: '旧日程' }], delivered: [] },
+      delivering: { messageId: 'old-day-plan', sessionId: 'home-0', sentAt: planAt, scheduledAt: planAt,
+        source: 'plan', what: '闹钟', job: { dayPlan: { at: planAt, note: '旧日程', setAt: '2026-10-23T02:00:00Z', source: 'plan' } } },
+    }));
+  } });
+  await createAgent(s.ctx, 'home-0'); await s.start();
+  assert.equal(s.store.read().delivering, undefined);
+  assert.doesNotMatch(s.life.checkAlarm(), /旧日程/);
+  assert.doesNotMatch(s.life.alarmState() ?? '', /我的今日安排/);
   const before = s.store.wakes().length;
-  s.timers.advance(60 * 60_000); await s.idle();
-  assert.equal(s.store.wakes().length, before + 1);
-  assert.match(textOf(s.requests.at(-1)!), /午饭/);
-  s.timers.advance(60 * 60_000); await s.idle();
-  assert.equal(s.store.wakes().length, before + 2);
-  assert.match(textOf(s.requests.at(-1)!), /新念头/);
-  s.timers.advance(60 * 60_000); await s.idle();
-  assert.equal(s.store.wakes().length, before + 3);
-  assert.match(textOf(s.requests.at(-1)!), /散步/);
-  assert.equal(s.life.snapshot().dayPlan?.delivered.length, 3);
-});
-
-
-test('daily outline cancellation restores the original node, and a new day can be planned', async t => {
-  const s = await setup(t, () => textResponse('嗯'));
-  await s.start();
-  s.life.planDay([{ at: '13:00', note: '原定' }]);
-  s.life.planNext({ at: '2026-10-23T13:00:00+09:00' }, '临时');
-  assert.match(s.life.cancelAlarm(), /自主安排仍会/);
-  const before = s.store.wakes().length;
-  s.timers.advance(60 * 60_000); await s.idle();
-  assert.equal(s.store.wakes().length, before + 1);
-  assert.match(textOf(s.requests.at(-1)!), /原定/);
-  await s.untilMorning();
-  assert.match(textOf(s.requests.at(-1)!), /plan_day/);
-  assert.doesNotThrow(() => s.life.planDay([]));
+  s.timers.advance(90 * 60_000); await s.idle();
+  assert.equal(s.store.wakes().length, before, 'legacy dayPlan never rings');
+  s.life.planNext({ after_minutes: 1 }, '看看');
+  s.timers.advance(60_000); await s.idle();
+  assert.match(textOf(s.requests.at(-1)!), /【我的时间】还没留接下来的时间/);
 });
 
 
@@ -1431,50 +1424,6 @@ test('an old persisted room-silence alarm is retired on startup', async t => {
   s.timers.advance(60 * 60_000); await s.idle();
   assert.equal(s.store.wakes().length, 0);
 });
-test('daily nodes are set by real DSH tool calls, temporary nodes insert and override, last wake gets the usual closing prompt', async t => {
-  let stage = 0;
-  const s = await setup(t, request => {
-    const body = textOf(request);
-    if (stage === 0 && body.includes('今天想怎么过？')) {
-      stage++; return toolCall('plan_day', { plans: [{ at: '10:00', note: '看书' }, { at: '12:00', note: '吃饭' }, { at: '15:00', note: '散步' }] });
-    }
-    if (stage === 1 && body.includes('上次留的念头：「看书」')) {
-      stage++; return toolCall('plan_next', { at: '2026-10-24T11:00:00+09:00', note: '临时查资料' }, 'insert-clock');
-    }
-    if (stage === 2 && body.includes('上次留的念头：「临时查资料」')) {
-      stage++; return toolCall('plan_next', { at: '2026-10-24T12:00:00+09:00', note: '继续研究' }, 'override-clock');
-    }
-    return textResponse('嗯');
-  });
-  await s.start(); await s.untilMorning();
-  assert.equal(stage, 1);
-  assert.equal(s.life.snapshot().dayPlan?.items.length, 3);
-  const before = s.store.wakes().length;
-  for (const minutes of [60, 60, 60, 180]) { s.timers.advance(minutes * 60_000); await s.idle(); }
-  assert.equal(stage, 3);
-  assert.equal(s.store.wakes().length, before + 4);
-  assert.equal(s.life.snapshot().dayPlan?.delivered.length, 3);
-  assert.ok(s.requests.some(request => textOf(request).includes('上次留的念头：「继续研究」')));
-  assert.ok(!s.requests.some(request => textOf(request).includes('上次留的念头：「吃饭」')));
-  assert.match(textOf(s.requests.at(-1)!), /【我的时间】还没留接下来的时间/);
-});
-test('moving review earlier updates the outline and leaves the excluded node unwoken', async t => {
-  const schedule = { review: '23:00', wake: '09:00' };
-  const s = await setup(t, () => textResponse('嗯'), { schedule });
-  await s.start();
-  s.life.planDay([{ at: '13:00', note: '看书' }, { at: '15:00', note: '散步' }]);
-  schedule.review = '14:00'; s.life.reschedule();
-  assert.match(s.life.checkAlarm(), /散步（当前作息下不再唤醒）/);
-  assert.deepEqual(s.life.snapshot().dayPlanRows.map(item => item.status), ['pending', 'skipped']);
-  const before = s.store.wakes().length;
-  s.timers.advance(60 * 60_000); await s.idle();
-  s.timers.advance(60 * 60_000); await s.idle();
-  s.timers.advance(60 * 60_000); await s.idle();
-  assert.equal(s.store.wakes().length, before + 2);
-  assert.equal(s.store.wakes().at(-1)?.source, 'review');
-});
-
-
 test('a legacy silence delivery that never began is not retried', async t => {
   const s = await setup(t, () => textResponse('嗯'), { before: async dir => {
     const silence = { at: '2026-10-23T03:00:00Z', setAt: '2026-10-23T02:30:00Z' };

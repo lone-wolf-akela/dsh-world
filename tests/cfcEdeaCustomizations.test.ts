@@ -148,7 +148,7 @@ test('selfName relaxes reflection ^我 constraint and renders custom self-refere
     memoryRefs: [],
     valence: 0.2,
     arousal: 0.1,
-  }], () => true, '伊蒂娅');
+  }], () => true, undefined, '伊蒂娅');
   assert.ok(thoughts?.includes('这些是伊蒂娅当时的感受。伊蒂娅只把它们当作背景'));
 
   const alarmMood = renderMood({

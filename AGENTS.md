@@ -33,7 +33,8 @@
 
 ## 记忆检索约束
 
-- 检索（`memory_find` / `memory_read`）直接扫描 `archive.sqlite` 原表和日记文件做字面匹配，不建全文索引、不做向量检索、不引入实体图谱。
+- 检索（`memory_find` / `memory_read`）保留 `archive.sqlite` 原表 `records` 不动，允许维护**可从 `records` 重建的 SQLite FTS5/BM25 衍生索引** `recordsFts`（`porter unicode61` + CJK 二元组，单字 CJK / 索引构建中自动回退原表字面扫描）加速多词与英文词形召回；暂不做向量检索、不引入实体图谱。
+- 计数保护：分页计算 `remaining` 时传入上限（`want + 200`）并在超过时标注 `remainingCapped`，避免高频词在数万行归档上全表重计。
 - 首步自动联想仅在触发词命中时追加最多 3 条极短线索，可按世界关闭，不替代主动检索。
 - 工具返回要短（后续每步都会重发）：检索固定每页 8 条（调用方不能改）、摘录约 200 字、读原文约 2000 字。
 
@@ -57,6 +58,15 @@
 - 边界与流转：在宿主会话里它不是真人发言（不计入人类轮次、不触发自动联想）；归档（`archive.ts`）将其投影为 `role: 'assistant'` 并保留 `identity` 与 `delivery`；重放（`sourceArchive.ts`）与近期记忆块（`history.ts`）统一通过 `deliveryOf(record)` 读取状态，即使原消息仍在热会话中也会保留 `sent` 状态。
 - 同步渠道（如 QQ）发完直接写 `sent` / `uncertain`；异步队列渠道（如微信）先写 `pending`，会话落盘后转 `queued`，回执到达时用 `channelDeliveryPatch()` 同步更新 `records` 与 `channelDeliveries`。
 - **老数据兼容（零迁移）**：继续读取与更新旧 `dsh-world-wechat-outgoing` / `wechatDelivery` 记录，不改写已有归档原件。
+
+## 统一语音管线契约（`VoiceTranscriber`）
+
+- **契约与调度在内核，模型与平台细节在外层**：`packages/core/src/voice.ts` 定义统一契约（`VoiceInput`、`VoiceTranscript`、`VoiceTranscriber`、`formatVoiceTranscript`、`REALTIME_VOICE_PREFIX`、`VOICE_PLACEHOLDER_RE`、`isVoicePlaceholder`、`voiceFormatFromMime` / `voiceFormatFromPath`、`createChannelOnlyVoicePipeline`），内核不得硬编码渠道清单；`packages/core/src/voiceLatency.ts` 提供参考 SayHand 的低延迟流式调度器（`createVoiceTurnScheduler`）与瞬时指令判定（`stop` / `confirm` / `refusal` / `finished` / `turn_around`，排除 `是不是` / `对不对` / `要不要` / `不是…吗` 反问句）。
+- **只复用模型，不耦合麦克风模式**：渠道语音文件解析（QQ / Telegram / 微信等）经 `VoiceTranscriber` 复用已下载的本地识别模型（`op: 'transcribe'`），**不依赖**本地麦克风的 `always` / `ptt` 模式或开麦状态；`always` / `ptt` 与 `F8` 仅控制本地麦克风触发方式。
+- **解析优先级与诚实降级**：`providerTranscript()`（平台原生转写，如 QQ OneBot `get_record_text`）优先 → 本地 CPU 0 显存流式 ASR（`src/senses/voice/`，需用户开启开关后按需下载到 `DSH_HOME/dsh-world/voice/`，默认 `~/.dsh/dsh-world/voice/`，不向 `package.json` 添加新依赖） → 无法读取时如实返回 `status: 'unavailable' | 'failed'`，禁止伪造文本或假装听过。
+- **展示格式与元数据边界**：统一经由 `formatVoiceTranscript` 生成 `[语音：...]`、`[语音（未识别）]` 或 `[语音 N 秒（无有效内容）]`；`memoryRecall.ts` 剥离 `REALTIME_VOICE_PREFIX` 并过滤 `isVoicePlaceholder`（含 `【微信语音，内容暂未读取】`），不把占位或标签视为真人发言正文，原始音频不写入 `archive.sqlite` 或近期事件表。
+- **路径与格式边界**：外层解码（`src/senses/voice/decode.ts`）使用参数数组执行 `ffmpeg`（禁止 shell 拼接，限制 20 MB 与 30s 超时），遇到裸 SILK 如实报错；来自 HTTP/适配器的 `audioPath` 必须通过 `realpathSync` + `insideDir` 严格限定在渠道接收目录内。
+- **当前三渠道接入状态**：QQ（`provider-first`：优先 `get_record_text`）、Telegram（`local-decode`：落盘 `.ogg/opus` 后经统一管线转写，未开启本地语音时保留原有保存提示）、微信（`awaiting-adapter-audio`：TS 边界已接入统一管线，待 Windows 适配器提取音频后自动启用，现阶段保持 `【微信语音，内容暂未读取】`）。
 
 ## 其他注意事项
 

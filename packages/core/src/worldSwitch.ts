@@ -33,11 +33,44 @@ export function cfcRouteKey(provider?: string, model?: string): string | undefin
   return p && m ? `${p}/${m}` : undefined;
 }
 
+const MODULE_KEYS = {
+  listen: 'listenEnabled',
+  voice: 'voiceEnabled',
+  wechat: 'wechatEnabled',
+  qq: 'qqEnabled',
+  telegram: 'telegramEnabled',
+  computer: 'computerEnabled',
+  desktop: 'desktopEnabled',
+  inbox: 'inboxEnabled',
+  cottage: 'cottageEnabled',
+} as const;
+type ModuleFlag = keyof typeof MODULE_KEYS;
+const MODULE_IDS = Object.keys(MODULE_KEYS) as ModuleFlag[];
+export type VoiceInputMode = 'ptt' | 'always';
+export interface VoiceSwitchSettings {
+  mode: VoiceInputMode;
+  modelId: string;
+  denoise: boolean;
+  voiceprint: boolean;
+  askEveryMs: number;
+  pauseMs: number;
+  microphone: string;
+}
+export const DEFAULT_VOICE_MODEL_ID = 'x-asr-160ms-punct-int8';
+export const DEFAULT_VOICE_SETTINGS: Readonly<VoiceSwitchSettings> = Object.freeze({
+  mode: 'always',
+  modelId: DEFAULT_VOICE_MODEL_ID,
+  denoise: true,
+  voiceprint: false,
+  askEveryMs: 1000,
+  pauseMs: 700,
+  microphone: '',
+});
 interface HeaderEntries { cottage: boolean; memory: boolean }
-interface WorldSettings { running: boolean; listenEnabled?: boolean; started?: true; resumeAt?: number; dailyBudget?: number; memoryTurns?: number; memoryBlock?: MemoryBlockLimits; coldHours?: number; autoRecall?: boolean; headerEntries?: Partial<HeaderEntries>; selfMaxChars?: number; wikiCatalogMaxChars?: number; turnPrompt?: string; archiveScope?: MemoryArchiveScope; workspacePermission?: string; chatModel?: ModelRouteSelection; sidecarModel?: ModelRouteSelection | null; sidecarReasoningEffort?: string; wechatContext?: number; wechatBufferSeconds?: number; wechatPartner?: string; wechatEnabled?: boolean; cottageEnabled?: boolean; qqEnabled?: boolean; telegramEnabled?: boolean; balconyPort?: number; computerEnabled?: boolean; desktopEnabled?: boolean; compactAfterReview?: boolean; compactionSwapped?: boolean; consoleSwitchesOnly?: boolean; reviewTime?: string; wakeTime?: string; inboxEnabled?: boolean; inboxMode?: InboxMode; inboxIgnore?: string[]; inboxAllow?: string[]; cfc?: { enabled?: boolean; audited?: boolean; auditedRoutes?: string[]; recallThreshold?: number; expressionThreshold?: number } }
+interface WorldSettings { running: boolean; listenEnabled?: boolean; voiceEnabled?: boolean; voiceSettings?: Partial<VoiceSwitchSettings>; started?: true; resumeAt?: number; dailyBudget?: number; memoryEnabled?: boolean; memoryTurns?: number; memoryBlock?: MemoryBlockLimits; coldHours?: number; autoRecall?: boolean; headerEntries?: Partial<HeaderEntries>; selfMaxChars?: number; wikiCatalogMaxChars?: number; turnPrompt?: string; archiveScope?: MemoryArchiveScope; workspacePermission?: string; chatModel?: ModelRouteSelection; sidecarModel?: ModelRouteSelection | null; sidecarReasoningEffort?: string; wechatContext?: number; wechatBufferSeconds?: number; wechatPartner?: string; wechatEnabled?: boolean; cottageEnabled?: boolean; qqEnabled?: boolean; telegramEnabled?: boolean; balconyPort?: number; computerEnabled?: boolean; desktopEnabled?: boolean; compactAfterReview?: boolean; continuityCompaction?: boolean; compactionSwapped?: boolean; consoleSwitchesOnly?: boolean; reviewTime?: string; wakeTime?: string; inboxEnabled?: boolean; inboxMode?: InboxMode; inboxIgnore?: string[]; inboxAllow?: string[]; cfc?: { enabled?: boolean; audited?: boolean; auditedRoutes?: string[]; recallThreshold?: number; expressionThreshold?: number } }
 export interface InboxSettingsPatch { mode?: InboxMode; ignore?: readonly string[] | null; allow?: readonly string[] }
-/** Places in the memory block when nothing else is set. */
-export const DEFAULT_MEMORY_BLOCK = Object.freeze({ notes: 50, turns: 100 });
+/** Places in the memory block when nothing else is set: tight reminders + hot cross-session bridge; durable knowledge lives in the wiki. */
+export const DEFAULT_MEMORY_BLOCK = Object.freeze({ notes: 30, turns: 40 });
 export const DEFAULT_MEMORY_TURNS = DEFAULT_MEMORY_BLOCK.notes + DEFAULT_MEMORY_BLOCK.turns;
 /** Hours a session stays silent before its next turn re-reads her memory block and prompt (#36); see `runtime.ts`. */
 export const DEFAULT_COLD_HOURS = 24, MAX_COLD_HOURS = 720;
@@ -70,9 +103,12 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
   let settings: WorldSettings = {
     running,
     ...(stored?.listenEnabled === true ? { listenEnabled: true } : {}),
+    ...(stored?.voiceEnabled === true ? { voiceEnabled: true } : {}),
+    ...(parseStoredVoiceSettings(stored?.voiceSettings) ? { voiceSettings: parseStoredVoiceSettings(stored?.voiceSettings) } : {}),
     ...(stored?.started === true || running || hasLife ? { started: true } : {}),
     ...(typeof stored?.resumeAt === 'number' && Number.isSafeInteger(stored.resumeAt) && stored.resumeAt > 0 ? { resumeAt: stored.resumeAt } : {}),
     ...(typeof stored?.dailyBudget === 'number' ? { dailyBudget: stored.dailyBudget } : {}),
+    ...(stored?.memoryEnabled === false ? { memoryEnabled: false } : {}),
     ...(validTurns(stored?.memoryTurns) ? { memoryTurns: stored.memoryTurns } : {}),
     ...(validMemoryBlockLimits(stored?.memoryBlock) ? { memoryBlock: stored.memoryBlock } : {}),
     ...(validColdHours(stored?.coldHours) ? { coldHours: stored.coldHours } : {}),
@@ -89,19 +125,17 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
     ...(validWechatContext(stored?.wechatContext) ? { wechatContext: stored.wechatContext } : {}),
     ...(validWechatBuffer(stored?.wechatBufferSeconds) ? { wechatBufferSeconds: stored.wechatBufferSeconds } : {}),
     ...(validWechatPartner(stored?.wechatPartner) ? { wechatPartner: stored.wechatPartner } : {}),
-    ...(typeof stored?.wechatEnabled === 'boolean' ? { wechatEnabled: stored.wechatEnabled } : {}),
-    ...(typeof stored?.qqEnabled === 'boolean' ? { qqEnabled: stored.qqEnabled } : {}),
-    ...(typeof stored?.telegramEnabled === 'boolean' ? { telegramEnabled: stored.telegramEnabled } : {}),
+    ...(Object.fromEntries(MODULE_IDS.flatMap(id => {
+      const key = MODULE_KEYS[id];
+      return typeof stored?.[key] === 'boolean' ? [[key, stored[key]]] : [];
+    })) as Partial<WorldSettings>),
     ...(validBalconyPort(stored?.balconyPort) ? { balconyPort: stored.balconyPort } : {}),
-    ...(typeof stored?.computerEnabled === 'boolean' ? { computerEnabled: stored.computerEnabled } : {}),
-    ...(typeof stored?.desktopEnabled === 'boolean' ? { desktopEnabled: stored.desktopEnabled } : {}),
-    ...(typeof stored?.cottageEnabled === 'boolean' ? { cottageEnabled: stored.cottageEnabled } : {}),
     ...(stored?.compactAfterReview === false ? { compactAfterReview: false } : {}),
+    ...(stored?.continuityCompaction === true ? { continuityCompaction: true } : {}),
     ...(stored?.compactionSwapped === true ? { compactionSwapped: true } : {}),
     ...(stored?.consoleSwitchesOnly === true ? { consoleSwitchesOnly: true } : {}),
     ...(validClockTime(stored?.reviewTime) ? { reviewTime: stored.reviewTime } : {}),
     ...(validClockTime(stored?.wakeTime) ? { wakeTime: stored.wakeTime } : {}),
-    ...(typeof stored?.inboxEnabled === 'boolean' ? { inboxEnabled: stored.inboxEnabled } : {}),
     ...(validInboxMode(stored?.inboxMode) ? { inboxMode: stored.inboxMode } : {}),
     ...(validInboxNames(stored?.inboxIgnore) ? { inboxIgnore: inboxNames(stored.inboxIgnore) } : {}),
     ...(validInboxNames(stored?.inboxAllow) ? { inboxAllow: inboxNames(stored.inboxAllow) } : {}),
@@ -199,6 +233,12 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
       const { compactAfterReview: _old, ...rest } = settings;
       save(on ? rest : { ...rest, compactAfterReview: false });
     },
+    /** Opt-in continuity compaction for dsh-world's tool-free summarizer (#250); off unless enabled. */
+    continuityCompaction: () => settings.continuityCompaction === true,
+    setContinuityCompaction(on: boolean): void {
+      const { continuityCompaction: _old, ...rest } = settings;
+      save(on ? { ...rest, continuityCompaction: true } : rest);
+    },
     /** Whether the profile has been switched to the tool-free compaction (by this plugin or by hand); asked once, so putting the stock one back sticks. */
     compactionSwapped: () => settings.compactionSwapped === true,
     markCompactionSwapped: () => save({ ...settings, compactionSwapped: true }),
@@ -216,6 +256,12 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
     setDailyBudget(yuan: number | undefined): void {
       const { dailyBudget: _old, ...rest } = settings;
       save(yuan === undefined ? rest : { ...rest, dailyBudget: yuan });
+    },
+    /** Master toggle for memory blocks, memory tools, auto-recall and archiving; on unless turned off. */
+    memoryEnabled: () => settings.memoryEnabled !== false,
+    setMemoryEnabled(on: boolean): void {
+      const { memoryEnabled: _old, ...rest } = settings;
+      save(on ? rest : { ...rest, memoryEnabled: false });
     },
     /** The shared capacity used before a world saves separate limits. */
     memoryTurns,
@@ -291,18 +337,47 @@ export function createWorldSwitch(worldDir: string, configuredScope: MemoryArchi
     /** Her life in the cottage (the cottage tool and its news): off until someone turns it on. */
     cottageEnabled: () => settings.cottageEnabled === true,
     listenEnabled: () => settings.listenEnabled === true,
+    voiceEnabled: () => settings.voiceEnabled === true,
+    voiceSettings: (): VoiceSwitchSettings => ({ ...DEFAULT_VOICE_SETTINGS, ...settings.voiceSettings }),
+    setVoiceSettings(patch: Partial<VoiceSwitchSettings>): VoiceSwitchSettings {
+      const merged: VoiceSwitchSettings = {
+        mode: patch.mode === 'ptt' || patch.mode === 'always' ? patch.mode : (settings.voiceSettings?.mode ?? DEFAULT_VOICE_SETTINGS.mode),
+        modelId: typeof patch.modelId === 'string' && patch.modelId.trim() ? patch.modelId.trim() : (settings.voiceSettings?.modelId ?? DEFAULT_VOICE_SETTINGS.modelId),
+        denoise: typeof patch.denoise === 'boolean' ? patch.denoise : (settings.voiceSettings?.denoise ?? DEFAULT_VOICE_SETTINGS.denoise),
+        voiceprint: typeof patch.voiceprint === 'boolean' ? patch.voiceprint : (settings.voiceSettings?.voiceprint ?? DEFAULT_VOICE_SETTINGS.voiceprint),
+        askEveryMs: validVoiceMs(patch.askEveryMs, 0, 10_000) ? patch.askEveryMs : (settings.voiceSettings?.askEveryMs ?? DEFAULT_VOICE_SETTINGS.askEveryMs),
+        pauseMs: validVoiceMs(patch.pauseMs, 200, 10_000) ? patch.pauseMs : (settings.voiceSettings?.pauseMs ?? DEFAULT_VOICE_SETTINGS.pauseMs),
+        microphone: typeof patch.microphone === 'string' ? patch.microphone.trim().slice(0, 120) : (settings.voiceSettings?.microphone ?? DEFAULT_VOICE_SETTINGS.microphone),
+      };
+      const { voiceSettings: _old, ...rest } = settings;
+      save({ ...rest, voiceSettings: merged });
+      return merged;
+    },
     /** Balcony WebSocket port (0 disables, 1-65535 enables); undefined defers to config or legacy state. */
     balconyPort: () => validBalconyPort(settings.balconyPort) ? settings.balconyPort : undefined,
     setBalconyPort(port: number): void {
       if (!validBalconyPort(port)) throw new Error('阳台端口必须为 0-65535 的整数');
       save({ ...settings, balconyPort: port });
     },
-    setModules(next: { listen?: boolean; wechat?: boolean; qq?: boolean; telegram?: boolean; computer?: boolean; desktop?: boolean; inbox?: boolean; cottage?: boolean }): void {
-      const { listenEnabled, wechatEnabled, qqEnabled, telegramEnabled, computerEnabled, desktopEnabled, cottageEnabled, consoleSwitchesOnly: _settled, ...rest } = settings;
-      const wechat = next.wechat ?? wechatEnabled ?? existsSync(join(worldDir, 'wechat-outbox.sqlite')), qq = next.qq ?? qqEnabled === true, telegram = next.telegram ?? telegramEnabled === true, computer = next.computer ?? computerEnabled === true, desktop = next.desktop ?? desktopEnabled === true, cottage = next.cottage ?? cottageEnabled === true;
+    setModules(next: Partial<Record<ModuleFlag, boolean>>): void {
+      const rest: WorldSettings = { ...settings };
+      delete rest.consoleSwitchesOnly;
+      const wechat = next.wechat ?? settings.wechatEnabled ?? existsSync(join(worldDir, 'wechat-outbox.sqlite'));
+      const computer = next.computer ?? settings.computerEnabled === true;
+      const desktop = next.desktop ?? settings.desktopEnabled === true;
       // Turning on both computer switches now must not look like a legacy inbox on the next start.
       const inbox = next.inbox ?? settings.inboxEnabled ?? (computer && desktop ? false : undefined);
-      save({ ...rest, ...((next.listen ?? listenEnabled) ? { listenEnabled: true } : {}), wechatEnabled: wechat, ...(inbox === undefined ? {} : { inboxEnabled: inbox }), ...(qq ? { qqEnabled: true } : {}), ...(telegram ? { telegramEnabled: true } : {}), ...(computer ? { computerEnabled: true } : {}), ...(desktop ? { desktopEnabled: true } : {}), ...(cottage ? { cottageEnabled: true } : {}), ...(computer || desktop ? { consoleSwitchesOnly: true } : {}) });
+      for (const id of MODULE_IDS) {
+        if (id === 'wechat' || id === 'inbox') continue;
+        const key = MODULE_KEYS[id];
+        if (next[id] ?? settings[key] === true) rest[key] = true;
+        else delete rest[key];
+      }
+      rest.wechatEnabled = wechat;
+      if (inbox === undefined) delete rest.inboxEnabled;
+      else rest.inboxEnabled = inbox;
+      if (computer || desktop) rest.consoleSwitchesOnly = true;
+      save(rest);
     },
     /** Her evening look back and her morning wake when nothing is pending; the configured `fallbackWakeTime` is the morning's default. */
     reviewTime: () => settings.reviewTime ?? DEFAULT_REVIEW_TIME,
@@ -394,6 +469,22 @@ export function validModelRoute(value: unknown, allowEffort = true): value is Mo
     if (!allowEffort || typeof candidate.reasoningEffort !== 'string' || !candidate.reasoningEffort.trim()) return false;
   }
   return true;
+}
+function parseStoredVoiceSettings(raw: unknown): Partial<VoiceSwitchSettings> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const c = raw as Record<string, unknown>;
+  const out: Partial<VoiceSwitchSettings> = {};
+  if (c.mode === 'ptt' || c.mode === 'always') out.mode = c.mode;
+  if (typeof c.modelId === 'string' && c.modelId.trim()) out.modelId = c.modelId.trim().slice(0, 80);
+  if (typeof c.denoise === 'boolean') out.denoise = c.denoise;
+  if (typeof c.voiceprint === 'boolean') out.voiceprint = c.voiceprint;
+  if (validVoiceMs(c.askEveryMs, 0, 10_000)) out.askEveryMs = c.askEveryMs;
+  if (validVoiceMs(c.pauseMs, 200, 10_000)) out.pauseMs = c.pauseMs;
+  if (typeof c.microphone === 'string') out.microphone = c.microphone.trim().slice(0, 120);
+  return Object.keys(out).length ? out : undefined;
+}
+function validVoiceMs(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
 }
 function parseHeaderEntries(raw: unknown): Partial<HeaderEntries> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;

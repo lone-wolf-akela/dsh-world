@@ -3,6 +3,7 @@ import { createInlineAffectScorer, type InlineScoringScale } from '../../cfc/inl
 import { moodLabelZh } from '../../cfc/mood.ts';
 import { createLockedDshPrivateHost, type CfcPrivateHost, type ReasoningPreset } from '../../cfc/privateOutput.ts';
 import { createWorldCfc, type CfcActivityEvent, type CfcFaultSlot, type CfcStateSample, type CfcStateSampleKind, type WorldCfc } from '../../cfc/world.ts';
+import type { TrailKind } from '../../cfc/trail.ts';
 export type { CfcActivityEvent, CfcStateSample, CfcStateSampleKind };
 import { VA_CFC_WEIGHTS_REVISION } from '../../cfc/weights.ts';
 import type { Faults } from '../../faults.ts';
@@ -99,6 +100,7 @@ export function createWorldCfcController(deps: {
   reflection?: CfcOptions['reflection'];
   dreamIdle?: CfcOptions['dreamIdle'];
   clue?: CfcOptions['clue'];
+  lastChannel?: CfcOptions['lastChannel'];
   proof?: CfcOptions['proof'];
   onStateChange?(): void;
 }) {
@@ -366,7 +368,7 @@ export function createWorldCfcController(deps: {
       proactive: p.proactive && (!legacy || legacyHostOk) ? deps.proactive : undefined,
       reflection: p.finalOnly && routeOk && inlineScorer ? deps.reflection : undefined,
       dreamIdle: p.dream ? deps.dreamIdle : undefined,
-      clue: deps.clue, proof: deps.proof,
+      clue: deps.clue, lastChannel: deps.lastChannel, proof: deps.proof,
       fault: op => setSlotFault(op, op === 'voiceArchive' ? '内心 OS 本地存档写入失败，请检查磁盘空间与目录权限。' : `CfC 心境时钟异常（${op}），不影响生活线。`),
       healthy: slot => clearSlotFault(slot),
     });
@@ -403,6 +405,7 @@ export function createWorldCfcController(deps: {
     settleTrigger: (id, outcome) => active?.settleTrigger(id, outcome),
     cancelTrigger: id => active?.cancelTrigger(id),
     seedClue: (id, minutes) => active?.seedClue(id, minutes) ?? false,
+    requestDream: () => active?.requestDream(),
     rollbackDream: () => active?.rollbackDream() ?? false,
     resetDream: () => active?.resetDream() ?? false,
     dreamStatus: () => active?.dreamStatus(),
@@ -414,6 +417,7 @@ export function createWorldCfcController(deps: {
     clearQuarantined: id => active?.clearQuarantined(id) ?? 0,
     // A stopped world keeps its path in memory, but the console only shows a running one.
     trail: () => (active && activeStarted ? active.trail() : []),
+    voice: (ts: string, kind: TrailKind) => (active && activeStarted ? active.voice(ts, kind) : undefined),
     snapshot: () => active?.snapshot() ?? { running: false },
   };
 

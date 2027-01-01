@@ -1,6 +1,155 @@
 # 更新日志
 
-## Unreleased
+## 0.9.10 — 2026-12-31
+
+本次版本升级 **新版小屋整包 `dsh-world-room@0.2.0`（PR #254，双署名 `jiaxusummer` / `GirandolA-YH`）** 并将其五组手账设置严格隔离进小屋床入口（外部世界控制台保持原样扁平 16 页签），上线 **本地 CPU 0 显存实时流式语音转写契约、`F8` 按住说话 UI 与三渠道统一语音管线**，移除 **Windows 旧版后台电脑模式**（收敛至官方 CUA），新增 **记忆系统总开关、连续性压缩开关（#250）、内置人设预设与移除世界入口、手机端一键下载依赖（PR #249）**，修复 **FTS5 多词翻页漂移、更新器路径（#247）、VA-CfC 焦点框与语音调度器终稿派发**，并声明兼容 **DSH `0.4.0-rc.2`**。
+
+完整版 `dsh-world@0.9.10` 依赖同版本的 `dsh-world-core@0.9.10`，配套按需安装 `dsh-world-room@^0.2.0`（发布顺序：**先发 `dsh-world-room@0.2.0`，再发 `dsh-world-core@0.9.10` 与 `dsh-world@0.9.10`**）。
+
+### 升级说明（面向三批用户）
+
+- **新用户**：归档从空开始，开箱支持 DSH `0.4.0-rc.2`、记忆系统总开关与连续性压缩（默认开启）；「实时语音」默认关闭，对话栏常驻灰掉的 `语音` 提示按钮（点击提示开启位置，`F8` 在开关关闭期间保持禁用），仅在开启后按需下载隔离模型至 `DSH_HOME/dsh-world/voice/`；新版小屋 `0.2.0` 仍按需安装。
+- **老用户**：`archive.sqlite`、`conversations/`、日记、自述与自定义 `world.json` 均不改写不删除；旧 `cottage.json`（`generator: 1`）启动时自动迁移到 `generator: 2`（保留 seed、锅/晾衣/菜圃/天气等与布局无关状态，重置位置与院子改动）；外部世界控制台保持原样扁平 16 页签，小屋内点床打开五组两栏手账设置；Windows 旧后台电脑模式已彻底移除，保留前台模式与官方 CUA。
+- **宿主已有会话但未用过插件的用户**：`catchUp` 补读与归档范围边界不变，范围外会话不进入归档或检索；`recordsFts` 仍按批后台重建，期间自动回退原表扫描。
+
+### 实时流式语音转写与统一语音管线
+
+- **统一契约与低延迟调度（内核）**：在 `dsh-world-core/internal/voice` 与 `dsh-world-core/internal/voiceLatency` 定义 `VoiceInput`、`VoiceTranscript`、`VoiceTranscriber`、`formatVoiceTranscript`、`createChannelOnlyVoicePipeline`、`isVoicePlaceholder` 与 `createVoiceTurnScheduler`（`stop` / `confirm` / `refusal` / `finished` / `turn_around` 判定排除反问句）；`memoryRecall.ts` 剥离 `REALTIME_VOICE_PREFIX` 并过滤未读语音占位。
+- **本地 CPU 流式 ASR Worker（按需下载、零新增 `package.json` 依赖）**：新增 `src/senses/voice/`（`manifest.ts` / `decode.ts` / `installer.ts` / `index.ts` / `route.ts` / `python/voice_worker.py`），隔离存放于 `DSH_HOME/dsh-world/voice/`；生命周期随「实时语音」总开关走（关闭或停止世界即终止子进程并释放内存，保留磁盘模型）。
+- **三渠道统一接入（只复用模型、不耦合麦克风模式）**：QQ（`provider-first`，优先 `get_record_text`）、Telegram（`.ogg/opus` 本地解码转写）、微信（TS 边界已接入 `realpathSync` + `insideDir` + `isFile()` 校验，适配器提取音频待后续）。
+- **对话栏 `F8` 与系统麦克风下拉框**：对话栏、小屋与记忆星图底部挂载 `VoiceMicButton`（关闭态显示灰色 `语音` 按钮，点击弹出开启提示，`F8` 禁用）；「实时语音」页支持系统麦克风下拉选择与刷新（Windows 优先 DirectSound 以兼容 16 kHz 单声道并保留完整设备名，过滤映射器与控制字符并标注默认设备）。
+- **语音启动与派发修复**：修复打包后 `VOICE_WORKER_SCRIPT` 相对 `lib/` 的路径错误（改为 `../../../src/senses/voice/python/voice_worker.py`）；补上 `voice_worker.py` 缺失的 `if __name__ == "__main__": main()` 入口与 UTF-8 编码配置；采集块降至 `1280`（80 ms）缩短短句首帧延迟；调度器新增 `enableSpeculative` 选项并在 `createVoiceModule` 默认设为 `false`，修复终稿被未投递的抢跑预览误判重复导致的「已识别但未发送」。
+
+### 小屋 0.2.0 与小屋专属手账设置（PR #254）
+
+- **新版小屋整包（`dsh-world-room@0.2.0`）**：升级 3D 房间与庭院、手账四本真界面（日记 / 画册 / 笔记 / 其他）、书桌手机、八处热区与天气牌；双署名致谢 `jiaxusummer`（PR #254）与 `GirandolA-YH`（历史反馈 #212 / #213）。
+- **静态拆分与严格 CSP**：`index.html` 从约 17.86 MB 拆分为约 60 KB 入口 + `js/` / `vendor/three/` / `her/` / `art/` / `poses/` / `actor.png` 静态文件，不再创建 blob URL；恢复严格 CSP，新增 `TYPES['.webp']` 与 `tests/handbook-check.mjs`。
+- **后端只读路由与存档迁移**：新增 `shelf-index`、`shelf-text`、`shelf-audio` 与天气代理路由（修正音频 `HEAD`），无默认城市；去掉私人演示内容；旧 `cottage.json` 支持 `GENERATOR 1 → 2` 迁移。
+- **混合许可**：代码 MIT；角色美术与改编素材 CC BY-NC-SA 4.0（见 `packages/dsh-world-room/ART-LICENSE.md`、`CREDITS.md` 与 `credits/`）。
+- **样式与入口隔离**：PR #254 的 6 份手账样式在 `scripts/build-client.mjs` 构建期自动限定到 `.dw-page.dw-handbook-paper` / `.dw-page.dw-handbook-host`；外部世界控制台保持原样扁平 16 页签（`概览 … 手机端 … VA-CfC / 外观`），小屋弹窗内与世界控制台「小屋」页签内的床热点统一打开全屏 `CottageSettingsWindow` 五组两栏手账设置（`返回小屋` / `返回会话`、`心境`、`界面外观`），并修复无全屏权限/WebView 下 `requestFullscreen()` 挂起导致小屋弹窗不打开的问题（180 ms 兜底）。
+
+### 电脑控制、记忆系统与控制台
+
+- **移除 Windows 旧版后台电脑模式**：清理旧后台耦合代码，前台模式与信箱解耦，后台操作收敛至官方 CUA。
+- **记忆系统总开关、连续性压缩开关与家卡整合（#247, #250）**：在「家」卡内整合记忆系统总开关、工作区权限、回顾后自动压缩与连续性压缩开关；修复多轮压缩时 ongoing 状态丢失问题（#250）；修复更新器与 #247 相关问题及 VA-CfC 当前点焦点橙色框问题。
+- **内置人设预设、移除世界与手机端指引（PR #249）**：人设编辑新增内置预设按钮与自定义清空；世界管理支持移除世界入口（保留磁盘存档）；「手机端」页签合入一键下载电脑端依赖（Windows）链接（感谢 @lin12318nnn）。
+- **FTS5 评审修复与 DSH `0.4.0-rc.2` 兼容**：修复多词 FTS5 翻页漂移、符号查询误命中与去重跨度问题；声明并验证兼容 DSH `0.4.0-rc.2`。
+
+[对比 v0.9.9 与本版改动](https://github.com/chenkezhen480/dsh-world/compare/107e5d4...HEAD)
+
+## 0.9.9 — 2026-12-29
+
+本次版本围绕 **LLM-Wiki 长期记忆体系升级、可重建 SQLite FTS5/BM25 衍生索引、DSH 0.4 压缩引擎与留尾去重** 展开，恢复独立无工具压缩引擎与四栏结构化中文摘要，注册专属 `dsh-world` 预设，放开全会话直写认识页与原子观测层（支持未覆盖观测检索、跨语言机械覆盖校验及枚举完整性引导），并合入 **Telegram 并发回复保护隔离（PR #240）** 与 **QQ `qq_history` 首次游标校验（PR #237）**。LoCoMo 100 题基准总分由 `0.8.6` 基线 `53/100` 提升至 `73/100`（开启 `medium` 推理复测达盲评 `77/100` / 保守复核 `82/100`），5 万行归档单关键词检索延迟由 `274.45 ms` 降至 `1.89 ms`。
+
+完整版 `dsh-world@0.9.9` 依赖同版本的 `dsh-world-core@0.9.9`。
+
+### 升级说明（面向三批用户）
+
+- **新用户**：归档从空开始，开箱可用可重建 FTS5/BM25 索引（新写入同事务同步）、LLM-Wiki 认识页与原子观测工具（`wiki_obs_add` / `wiki_obs_done`）、专属 `dsh-world` 预设与四栏中文摘要；默认近期记忆块收紧为 `30` 条笔记 + `40` 轮对话；任意世界会话均可直接沉淀认识页。
+- **老用户**：`archive.sqlite` 原表 `records`、`conversations/`、日记、自述、既有认识页与自定义 `world.json`（含旧记忆块上限与默认 `agentPreset: standard`）均零迁移、不改写不删除。
+  - 启动后在后台按每批 `2,000` 行分批补建可重建虚表 `recordsFts` 与 `recordInstantOrder` 表达式索引；补建期间检索自动回退原表字面扫描，不阻塞启动、不伪装成无结果。
+  - `_observations.jsonl` 按需增量生成，无 frontmatter 的旧认识页兼容读取；继续使用 `standard` 预设的老会话同样受益于 `<recent-messages>` 留尾去重兜底。
+  - 若需使用四栏结构化中文无工具摘要，可在会话预设中切换至新注册的专属 `dsh-world` 预设（原官方 `preset-standard` 不受修改）。
+- **宿主已有会话但未用过插件的用户**：沿用既有归档范围与 `catchUp` 分批补读，补读记录同步进入 `recordsFts` 索引；范围外会话不进入归档或检索；尚未整理 Wiki 时自动走强检索引导。
+
+### 压缩引擎与 DSH 0.4 兼容（#241）
+
+- **恢复独立无工具压缩引擎**：恢复 `compactionRegion.ts` 与独立 `CompactionEngine`（默认 75% 触发线、纯无工具中文外框、不合并旧摘要），兼容 DSH 0.4 `agent/request-finish` 与同路由 `reasoningEffort` 透传；清理已不再使用的 `@deepseek-ai/dsh-compaction-basic` `peerDependencies`。
+- **四栏结构化中文摘要**：将摘要提示词升级为【相处与情绪】【已定与已做】【未完与约定】【最近话头】四节轻量结构化中文，保留小节换行。
+- **注册专属 `dsh-world` 预设**：新增 `worldPreset.ts`，在 `ready` 时从 `standard` 派生注册 `dsh-world` 预设（不改写官方 `preset-standard`，默认 `agentPreset` 仍保持 `standard` 以兼容老用户会话与归档）。
+- **DSH 0.4 `<recent-messages>` 留尾去重**：`history.ts` / `runtime.ts` 新增 `extractCheckpointRecentText` 与 `excludeCheckpointRecentRecords` 接入 `freshBlock()`；当 `standard` 预设触发 `dsh-compaction-basic` 留尾时，按匹配尾段范围跳过同会话重复发言，保留跨会话消息、留尾范围外消息与 `delivery` 状态。
+
+### 长期记忆：FTS5/BM25 索引与 LLM-Wiki 升级（#241）
+
+- **可重建 SQLite FTS5/BM25 衍生索引与计数封顶**：
+  - 新增 `memoryFts.ts`（`porter unicode61` 英文词干 + 忽略大小写 + CJK 二元组短语；单字 CJK 及含 `'` / `"` / `\` / `*` / `%` 的字面查询自动回退原表扫描）。
+  - `store.ts` / `memoryStore.ts` 保留 `records` 原表不动，增量新增 `recordInstantOrder` 表达式索引（修复 `v0.8.6` `strftime` 绕开索引）与可重建虚表 `recordsFts`；`store.count()` 支持 `maxCount` 上限（`memory_find` 传 `want + 200`，超出标注 `remainingCapped`），修复全表重计延迟。
+  - `memory_find` 支持跨行同轮多词打分（`matchedInTurn`）与认识页反向引用（`wikiRefs`）。
+- **LLM-Wiki 结构增强与全会话直写**：
+  - `wiki.ts` 支持可选 YAML frontmatter、`wikiSection`（`wiki_open` 支持别名与 `section` 切片）、`wikiBackrefs`、`wikiTriggerEntries` 与零成本 `wikiLint`（断链 / 漏目录 / 失效引用 / 相对日期 / 超长页 / 超期 `thread`）；排除 `_log.md`。
+  - `wikiCurrentPicture` 更名为「上次整理的近况和进行中的事」，修复无 `thread` 时未按 `maxChars` 封顶的问题（`locomo conv-44` `7,589 → 1,232` 字），并加入保鲜过滤（`## 当前状态` 30 天、`kind: thread` 14 天，`## 偏好与约定` 长期保留）。
+  - `memoryRecall.ts` 改为 Wiki 优先单行指针自动联想（含英文词边界正则），并在会话刷新内固定 `state.wikiTriggers`。
+  - 移除 `diary.ts` `wikiRefusal` 的非家会话拦截（仅保留 `目录.md` 字数上限），任意世界会话（含群聊、QQ、微信）均可直接写入认识页；`note.md` 维持短期过期提醒定位。
+- **原子观测层、未覆盖检索与机械覆盖校验**：
+  - 新增 `wikiObservations.ts`（`认识/_observations.jsonl`），提供全会话可用的可选工具 `wiki_obs_add` / `wiki_obs_done`，强校验锚定 `YYYY-MM-DD` 绝对日期、显式主语与前值/引用；不启用压缩前自动 `wiki-flush`、查空备忘 `_errors.jsonl` 或中转收件箱 `_inbox.jsonl`。
+  - `memory_find` / `memory_read` 纳入尚未被 `.md` 认识页覆盖的原子观测（保持 `MEMORY_KINDS` 不变，兼容运行时行与 Dreaming 行，并列时 `.md` 页优先，单行上限 `420` 字保留末尾 `[mem:m1.xxx]`）。
+  - 新增纯函数 `uncoveredObservations`（校验实体/代码锚点与核心词覆盖率，不信任共享 `[mem:ref]`；跨语言场景仅校验实体/代码锚点）并在 `wiki.lint()` 中报告缺漏。
+- **枚举完整性与近期记忆修复**：
+  - `wikiMatchingLines` 默认返回行数从 `5` 提至 `10`；`memory_find` 与 `world-prompt.md` 补充自然口吻提示，遇到「有哪些 / 一共几次」等枚举问题不轻易停在头一两条；保留原有保守推断表述（不放松“宁可不说也不猜测”边界）。
+  - `world-prompt.md` 与 `alarm.md` 调整为自然第一人称口吻，仅在存在 `wikiDir` 时渲染认识页引导。
+  - 默认近期记忆块收紧为 `30` 笔记 + `40` 轮；`loadRecentMessages` 先跳过热会话已有消息 ID 再截窗口；`historyDelta` 等 `user/message` 落盘后再提交水位。
+  - 修复 `tests/wikiV2.test.ts` 中 `historyDelta` 用例的硬编码时间戳（改用 `new Date().toISOString()`，避免超出 `BACKFILL_SKEW_MS` 后失效）。
+
+### 渠道修复
+
+- **Telegram 并发回复保护隔离（PR #240，感谢 @K4nM1n9）**：按目标隔离并发轮次的回复保护令牌，避免重叠轮次互相清除/阻断回复与主动发送保护。
+- **QQ `qq_history` 首次查询游标校验（PR #237，感谢 @Wz0xx，#218）**：拒绝非法的 `"0"` 历史游标，避免首次查询误报空记录或提前清除未读状态。
+
+### 评测与性能验证
+
+- 新增 [2026-12-29-wiki-v2-benchmark.md](docs/test/2026-12-29-wiki-v2-benchmark.md)：
+  - **5 万行归档 SQL 基准**：单关键词 `274.45 → 1.89 ms`（145×）、多关键词 `193.15 → 2.69 ms`（72×）、罕见多关键词 `112.50 → 0.92 ms`（122×）；全量 `rebuildFts(5000)` 耗时 `1.18 s`。
+  - **LoCoMo 100 题分层抽样**（`deepseek-flash` 盲评）：`base` `53/100` → `r1` `66/100` → `r2` `71/100` → `r3` `73/100` → `r3-think` `75/100`（保守复核 `81/100`）→ `r3-think-v2` **`77/100`**（非对抗 `65/80 = 81.3%`，保守复核 **`82/100`**，`memory_find` `3.50 → 4.28`/题）。
+  - **原 `memlab` 63 题**：`wiki-v2-cold-fix` 盲评 `53/63`（`own+common 9/9`，空答案 `0/63`）；中文 Wiki `8/9`、`wrong: 0/9`。
+
+[对比 v0.9.8 与本版改动](https://github.com/chenkezhen480/dsh-world/compare/v0.9.8...v0.9.9)
+
+## 0.9.8 — 2026-12-28
+
+本次版本完成 **DSH 0.4.0-rc.1 适配与官方压缩引擎收敛**，上线 **VA-CfC 回顾后夜训与错夜补训、反思异常脱敏日志、心境轨迹点看内心 OS 与滚轮缩放**，修复 **微信 4.2.2.8 图片密钥提取、三渠道入站图片气泡割裂、黑夜模式背景变量、记忆图片占位符单位一致性与人设六层渲染截断**，新增 **`photos.enabled` 开关与只读 `/status` 接口**，收敛 **`plan_day` 为单轨 `plan_next` 闹钟**，合入 **Telegram 可选引用（PR #227）** 与 **记忆星图手机端适配（PR #236）**，并完成内核/渠道模块化契约重构。
+
+完整版 `dsh-world@0.9.8` 依赖同版本的 `dsh-world-core@0.9.8`。
+
+### 升级说明（面向三批用户）
+
+- **新用户**：开箱兼容 DSH 0.2.1–0.4.0-rc.1；默认开启 `photos.enabled: true`、`diagnosticLog: true`、单轨 `plan_next` 闹钟与精简后的心境轨迹（无漂移点）；微信 4.2.2.8 图片解密与三渠道入站图片气泡正常可用；`/status` 只读接口开箱可读。
+- **老用户**：`archive.sqlite`、`conversations/`、日记、自述、相册收藏、`inner-voice.jsonl` 与旧 `dsh-world-wechat-outgoing` / `wechatDelivery` / `queuedWechat` 均零迁移、不改写原件。
+  - 压缩引擎收敛到官方 `BasicCompactionEngine` 子类，旧配置中的 `defaultContextWindow` 或跨版本字段会被 `toBasicConfig()` 安全忽略；后续新生成的检查点外框采用官方 `<compacted-summary>`，摘要正文仍保持中文第一人称。
+  - `plan_day` 已移除，既有 `delivering.job.dayPlan` 在恢复时安全退役。
+  - 已关闭 `diagnosticLog: false` 的世界仍不写入 `cfc/errors.jsonl` 或新内心 OS 原文。
+  - 重启微信适配器 / DSH 后微信 4.2.2.8 图片密钥提取立即恢复。
+- **宿主已有会话但未用过插件的用户**：补读（`catchUp`）与归档范围规则不变，Workspace v3 环境下可正确识别归属目录与范围边界。
+
+### 宿主兼容与压缩收敛（#228, #230）
+
+- **DSH 0.4.0-rc.1 适配**：`engines.dsh` 与全部 `@deepseek-ai/dsh-*` `peerDependencies` 扩展至 `>=0.4.0-rc.1 <0.5.0-0`；`cordis` 支持 `~4.3.0`，`schemastery` 支持 `~3.21.0`；`dsh.compatibility.dshReleases` 新增 `0.4.0-rc.1: compatible`；新增 `@deepseek-ai/dsh-compaction-basic` 至 `peerDependencies`。
+- **Workspace v3 归档范围修复（#230）**：`workspacePath()` 在保留 DSH 0.2/0.3 `workspace.path` 读取的同时支持 DSH 0.4+ 的 `environments.mainDirectory(workspace.defaultEnvironmentId)`。
+- **压缩引擎收敛为 `BasicCompactionEngine` 子类**：删除自研 `compactionRegion.ts`，移除重复的事务、锁、阈值与溢出监听（消解 DSH 0.4 `agent/request-error` → `agent/request-finish` 断裂）；覆写 `summarize()` 保留中文第一人称无工具摘要、静默醒来折叠、审计记录、工具名汇总与超长二分拆段合并（仅单次调用标记 `llmStreamCall: true`）；`toBasicConfig()` 按宿主 `BasicCompactionEngine.Config.dict` 过滤跨版本字段，默认 `quoteTokens: 0`（0.4+）或 `retainTokens: 0`（0.2/0.3），并兼容 DSH 0.4 无 `id`/`source` 的 `OMISSION_NOTE`。
+
+### VA-CfC 与控制台（#220, #223, #232）
+
+- **每日回顾后夜训与错夜次日补训（#220）**：新增 `nightIdFor(localIso, wakeTime)` 将 `wakeTime` 之前的跨午夜时间归入前一晚避免重复训练；`requestAfterReview()` 在每日回顾完成后挂起当晚训练请求，待家会话空闲即执行本地演化；若 `attemptedNight` 早于前一晚且存在 `wakeTime` 之前录得的未训练经验/反馈，则在白天首个空闲 tick 补训一次。
+- **反思异常脱敏落盘**：复用私有文件追加逻辑（目录 `0700`、文件 `0600`、`O_NOFOLLOW`、`nlink === 1`）写入 `<worldDir>/cfc/errors.jsonl`；新增 `classifyReflectionError()` 归类异常原因（含 `invalid_summary` 等）并屏蔽 `SyntaxError` 原始报错片段，记录失败阶段、调用步数、耗时、中止状态与 `roomAllowed`。
+- **心境轨迹交互优化与人设提示（#223）**：
+  - 移除每分钟无事件衰减生成的「漂移」点，悬停提示去掉末尾 `· V+A ...`。
+  - 新增按需只读接口 `GET /console/cfc/voice?t=...&k=...`，点击任意事件点即可在两张图上方展示完整内心 OS 并同步高亮；两张图支持以光标为锚点的滚轮缩放、放大后拖动平移、双击/重置复原。
+  - 补全「说话方式」写法提示与保存人设/注入上限后的生效时机提示。
+- **私有观察与独白复用完整六层人设（#223）**：`buildIdentityText()` 复用完整六层 `renderPersona()` 并移除 2048 字符截断（改为 `capOwn(trimmedSelf, selfMaxChars)`），避免私有观察上下文丢人设或被硬截断。
+- **补充最近回话渠道**：心境提示与独白时间背景补充最近一次回话的渠道信息（`partner.lastChannel()` / `formatLastChannelLine()`），无重复拼入合并主动提示。
+- **`photos.enabled` 开关与只读 `/status` 接口（#232）**：
+  - 新增可选配置 `photos.enabled`（默认 `true`），设为 `false` 时不注册 `keep_photo` / `list_photos` / `forget_photo` 工具组，控制台相册页签展示只读提示。
+  - 新增宿主无关的轻量只读接口 `GET /dsh-world/worlds/<worldId>/status`，投影 `schemaVersion: 1`、`worldId`、`timeZone`、`now`、`running`、`lifeStatus`、`room: { place, weather } | null`、`mood: { label, valence, arousal } | null`（复用现有 `knownHost` / `allowedHosts` / 禁跨站边界，不暴露聊天原文、日程、花费、路径或凭证）。
+- **黑夜模式变量修复**：将 `packages/core/client/core.js` 中 9 处无效的 `--dsw-alias-background-primary` 替换为 `--dsw-alias-bg-base` / `--dsw-alias-bg-layer-2` 并重新构建双端 `client/index.js`。
+
+### 生活作息与记忆
+
+- **收敛为单轨 `plan_next` 闹钟**：移除 `plan_day` 工具及 `dayPlan.ts`，避免大段占位排程挤占日常节奏；更新提示词模板、控制台与回归测试，恢复旧 `delivering.job.dayPlan` 时安全退役。
+- **修复 `memory_image` 占位符单位描述与 `list_photos` 引用**：`memoryTools.ts` 描述从 `N bytes` 对齐为 `N字节`，`images.ts` 正则兼容 `字节` 与 `bytes`；`photos.ts` 为 `list_photos` 摘要附带 `image` 引用（`try { imagePlaceholder(ref) }`）。
+- **记忆星图手机端适配（PR #236，感谢 @lin12318nnn）**：新增 Pointer Events 双指捏合缩放（`0.6–4.4` 夹紧、与滚轮共用 `view.zoom` 和 `detectLevel()`）、`≤860px` 窄屏「概览」入口与「收起 ✕」按钮及安全区适配；同步更新 `tests/telegram/mediaOutbound.test.ts` 中引用图气泡位置的旧断言。
+
+### 渠道与微信 / Telegram
+
+- **微信 4.2.2.8 图片密钥提取修复**：新增 `makeAccountCfgReader(pid)`，按 `profiles.json` 锁定的 `accountRoot` + `contextVtable` 校验读取 `cfgDword` 与 `wxid`；`_derive_cfg_key()` 仅在成功取得配置元组后置 `cfgAttempted = True`，允许未就绪时重试。
+- **三渠道入站图片归入用户消息气泡**：微信 / QQ / Telegram 把当前消息自带的 `{ type: 'image' }` 块放入 `words.content`（`source.kind === 'user'`），微信纯图不再写入假 `【收到微信图片】`；`archive.ts` 归档带 `identity` 的渠道入站 `user/message` 时过滤 `image` / `file` 块，避免图片 JSON 污染检索与自动联想。
+- **Telegram 回复与格式优化（PR #227 / #221，感谢 @K4nM1n9）**：自动回复默认不引用，模型写 `[[quote]]` 时才引用本条；多气泡发送间隔调至 2.5–6 秒（与微信自然节奏对齐）；补齐家会话回复保护与出站文本规范化。
+
+### 模块化契约重构与文档
+
+- **故障隔离与控制台鉴权表**：隔离 `setModules` 每个模块的独立故障槽，收敛 `CONSOLE_ACCESS_RULES` 与 `consoleRouteAccess`。
+- **单源化与通用契约**：渠道控制台 `tabs(coreTabs)` 与小屋天气枚举 `room().weathers` 单源化，工具组泛化为 `HomeToolGroup` / `ToolGroupOptions.beforeOpen`；QQ / Telegram 抽取共享 `buildChannelInbound` 与 `sharedChannelConfigFields`；`partner.ts` 异步出站队列通用化为 `replyingToChannel` / `queueOutgoing` / `outgoingReceipt`（保留旧 `queuedWechat` 读兼容）；收口 `worldSwitch.ts` / `MODULE_FLAGS` / `pickBooleanPatch` / `runOptionalAction` 重复样板（不改 `world.json` 格式）。
+- **文档**：README 与 `packages/core/README.md` 更新预印本 v3 Zenodo DOI（`10.5281/zenodo.25703313`）。
+
+[对比 v0.9.7 与本版改动](https://github.com/chenkezhen480/dsh-world/compare/v0.9.7...v0.9.8)
 
 ## 0.9.7 — 2026-12-26
 

@@ -9,7 +9,7 @@ import type { WorldConfig } from '../types.ts';
 import type { WorldNames } from '../worldPrompt.ts';
 import type { MemoryArchiveScope } from '../archiveSelection.ts';
 import type { CfcHistoryRange, CfcHistoryResponse } from '../cfc/history.ts';
-import type { ConsoleSources } from './routes.ts';
+import type { ConsoleSources, WorldStatus } from './routes.ts';
 import type { HomeApplyState } from './homeApply.ts';
 import type { PhotoStore } from '../life/photos.ts';
 import type { DailySchedule } from '../life/types.ts';
@@ -66,6 +66,7 @@ export interface SnapshotDeps {
   compactionPreset?(): ReturnType<typeof compactionPresetOverride>;
   turnPrompt?(): string;
   photos?(): PhotoStore;
+  photosEnabled?: boolean;
   /** Long-term memory: the console's lookups and the health of its index. */
   longTerm?: MemoryService;
   diaryDir: string;
@@ -78,6 +79,8 @@ export interface SnapshotDeps {
   notes?: Notes;
   /** Hours of silence after which a session re-reads her memory block and prompt. */
   coldHours?(): number;
+  /** Whether the memory system (blocks, tools, auto-recall, archiving) is enabled. */
+  memoryEnabled?(): boolean;
   /** Whether first-step automatic memory lookup on trigger keywords is enabled. */
   autoRecall?(): boolean;
   /** Visibility of the top conversation header shortcuts (`小屋` / `记忆`). */
@@ -86,11 +89,15 @@ export interface SnapshotDeps {
   recallTriggers?(): readonly string[];
   selectedArchiveScope?(): MemoryArchiveScope;
   compactAfterReview?(): boolean;
+  /** Opt-in continuity compaction for dsh-world's tool-free summarizer (#250). */
+  continuityCompaction?(): boolean;
   /** The evening look back and the morning wake, with what an empty field goes back to; absent without the life line. */
   schedule?(): DailySchedule & { defaults: DailySchedule };
   workspacePermissions?(): { defaultPermission: string; options: { value: string; name: string; description?: string }[] };
   /** Dialogue and background-thinking (VA-CfC sidecar) model selections plus available host models. */
   models?(): Promise<ModelsSnapshot | null> | ModelsSnapshot | null;
+  /** Local real-time streaming ASR runtime and unified channel voice status. */
+  voice?(): unknown;
   /** The WeChat module's state; undefined while it is off or her world is stopped. */
   wechat?(): unknown;
   /** The Telegram module's state; undefined while it is off or her world is stopped. */
@@ -156,24 +163,27 @@ export function consoleSources(deps: SnapshotDeps): ConsoleSources & { invalidat
       workspace: deps.workspacePermissions?.() ?? null,
       models,
       compactAfterReview: deps.compactAfterReview?.() ?? null,
+      continuityCompaction: deps.continuityCompaction?.() ?? null,
       schedule: deps.schedule?.() ?? null,
-      life: life ? { homeSessionId: life.homeSessionId, status: home ? home.status : 'cold', alarm: life.nextAlarm ?? life.alarm, dayPlan: life.dayPlan ? { day: life.dayPlan.day, items: life.dayPlanRows } : undefined, review: life.review, recentWakes: lifeStore?.wakes().slice(-5).reverse() ?? [] } : null,
+      life: life ? { homeSessionId: life.homeSessionId, status: home ? home.status : 'cold', alarm: life.alarm, review: life.review, recentWakes: lifeStore?.wakes().slice(-5).reverse() ?? [] } : null,
       homeApply: deps.homeApply?.() ?? null,
       homeCompaction: home ? compactsWhole(engine) ? 'world' : engine ? 'host' : 'unavailable' : null,
       compactionPreset: deps.compactionPreset?.() ?? null,
       turnPrompt: deps.turnPrompt?.() ?? '',
       health: [...(life?.faults ?? []), ...deps.faults()],
-      memory: { index: deps.longTerm?.status() ?? null, turns: recent.length, windowTurns, block: { limits, maxNotes: NOTE_LINES, custom }, coldHours: deps.coldHours?.() ?? null, autoRecall: deps.autoRecall?.() ?? null, recallTriggers: deps.recallTriggers ? [...deps.recallTriggers()] : null, archiveScope, selectedArchiveScope, restartRequired: archiveScope !== selectedArchiveScope, notes: deps.notes ? { file: deps.notes.file, inBlock: shown.length, ...(noteFailure ? { failure: noteFailure } : {}) } : null,
+      memory: { enabled: deps.memoryEnabled?.() ?? true, index: deps.longTerm?.status() ?? null, turns: recent.length, windowTurns, block: { limits, maxNotes: NOTE_LINES, custom }, coldHours: deps.coldHours?.() ?? null, autoRecall: deps.autoRecall?.() ?? null, recallTriggers: deps.recallTriggers ? [...deps.recallTriggers()] : null, archiveScope, selectedArchiveScope, restartRequired: archiveScope !== selectedArchiveScope, notes: deps.notes ? { file: deps.notes.file, inBlock: shown.length, ...(noteFailure ? { failure: noteFailure } : {}) } : null,
         chatChars: chatText.length, catalogChars: catalogText.length, notesChars: notesText.length,
         approxTokens: estimateTokens(notesText + catalogText + chatText), oldest: recent.at(-1)?.occurredAt, ...archive.stats() },
       wechat: deps.wechat?.() ?? null,
       telegram: deps.telegram?.() ?? null,
+      voice: deps.voice?.() ?? null,
       compactions: lifeStore?.compactions().slice(-5).reverse() ?? [],
       activityDays: lifeStore?.activityDays() ?? [],
       native,
       balcony,
       balconyPort: deps.balconyPort?.() ?? 0,
       update: deps.update?.() ?? null,
+      photosEnabled: deps.photosEnabled !== false,
       telemetry: deps.telemetry?.() ?? null,
       headerEntries: deps.headerEntries?.() ?? { cottage: true, memory: true },
       modules: deps.modules?.() ?? null,
@@ -182,7 +192,46 @@ export function consoleSources(deps: SnapshotDeps): ConsoleSources & { invalidat
       cfc: deps.cfc?.() ?? null,
     };
   }
+  function readRoomStatus(): WorldStatus['room'] {
+    const raw = deps.room?.();
+    const life = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).life : undefined;
+    if (!life || typeof life !== 'object') return null;
+    const rec = life as Record<string, unknown>;
+    const place = typeof rec.at === 'string' && rec.at.trim() ? rec.at.trim() : null;
+    const weatherObj = rec.weather && typeof rec.weather === 'object' ? rec.weather as Record<string, unknown> : undefined;
+    const weather = typeof weatherObj?.kind === 'string' && weatherObj.kind.trim() ? weatherObj.kind.trim() : null;
+    return { place, weather };
+  }
+  function readMoodStatus(): WorldStatus['mood'] {
+    const raw = deps.cfc?.();
+    if (!raw || typeof raw !== 'object') return null;
+    const rec = raw as Record<string, unknown>;
+    if (rec.running !== true || !rec.state || typeof rec.state !== 'object') return null;
+    const st = rec.state as Record<string, unknown>;
+    if (typeof st.moodLabel !== 'string' || typeof st.valence !== 'number' || !Number.isFinite(st.valence)
+      || typeof st.arousal !== 'number' || !Number.isFinite(st.arousal)) return null;
+    return { label: st.moodLabel, valence: st.valence, arousal: st.arousal };
+  }
+  function status(): WorldStatus {
+    const life = deps.life()?.snapshot();
+    const home = life?.homeSessionId ? deps.ctx.agents.get(SessionId(life.homeSessionId)) : undefined;
+    const rawStatus = home?.status;
+    const lifeStatus: WorldStatus['lifeStatus'] = life
+      ? (rawStatus === 'running' || rawStatus === 'idle' || rawStatus === 'cold' ? rawStatus : 'cold')
+      : null;
+    return {
+      schemaVersion: 1,
+      worldId: config.worldId,
+      timeZone: config.timeZone,
+      now: new Date().toISOString(),
+      running: deps.running(),
+      lifeStatus,
+      room: readRoomStatus(),
+      mood: readMoodStatus(),
+    };
+  }
   return {
+    status,
     snapshot() {
       if (cached && Date.now() - cached.at < SNAPSHOT_TTL_MS) return cached.value;
       const entry = { at: Date.now(), value: compute() };
